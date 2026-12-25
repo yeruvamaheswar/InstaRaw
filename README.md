@@ -2,9 +2,10 @@
 
 # InstaRaw
 
-A fast, free RAW photo viewer for Mac. Use it before you edit: look through a shoot, keep the good photos, delete the bad ones.
+A fast, free photo viewer for Mac, for RAW and every other photo format. Use it before you edit: look through a shoot, keep the good photos, delete the bad ones.
 
 - **Fast.** On an M1 Pro with 24-megapixel Sony files, the next photo shows in about 2 ms.
+- **Every format.** RAW, JPEG, HEIC, PNG, TIFF, WebP, AVIF, JPEG XL and anything else macOS can read. A GIF shows its first frame.
 - **Safe.** It never edits a photo. Delete moves it to the Trash, and ⌘Z brings it back.
 - **Private.** It never uses the network.
 
@@ -14,13 +15,15 @@ A fast, free RAW photo viewer for Mac. Use it before you edit: look through a sh
 2. Move `InstaRaw.app` to Applications and open it.
 3. macOS will say it cannot check the app, because it is not notarized by Apple. Go to System Settings, Privacy & Security, and choose **Open Anyway**. You do this once.
 
+To open photos with a double-click in Finder, choose **InstaRaw > Open Photos with InstaRaw by Default…**. macOS asks you to approve each type. **Stop Opening Photos by Default…** undoes it.
+
 Needs macOS 14 or later. You can also [build it yourself](#build).
 
 ## Keys
 
 | Key | Action |
 |---|---|
-| ⌘O, or drop a folder | Open a folder, camera card or RAW photo |
+| ⌘O, or drop a folder | Open a folder, camera card or photos |
 | ← → | Previous, next |
 | Home, End | First, last |
 | Space, Z or click | Zoom to 100%. Drag or scroll to pan |
@@ -32,13 +35,32 @@ Needs macOS 14 or later. You can also [build it yourself](#build).
 
 A photo deleted from a camera card stays on the card, in its Trash, until you empty the Trash. Undo works until you quit; after that, use Put Back in the Trash.
 
+## What it lists
+
+A folder opens with its subfolders. One photo opens at once, and the photos beside it follow. Several photos open as they are. A RAW file and a JPEG of the same shot are two photos, and deleting one leaves the other.
+
+The app stays ready after you close its window, so the next photo opens faster. Quit with ⌘Q.
+
 ## Cameras
 
 It opens every RAW format that macOS supports. Sony ARW files take the fastest path. It has been tested only with Sony A7 III files, so reports about other cameras are welcome.
 
 ## How it is fast
 
-A RAW file contains a JPEG preview. InstaRaw reads it directly from Sony files (about 8 ms), then swaps in the real RAW render (about 300 ms). Both are prepared for the next photos before you reach them, at screen size and at 100%. This uses about 700 MB of memory with 24-megapixel photos, and more with larger ones.
+A RAW file contains a JPEG preview. InstaRaw reads it directly from Sony files (about 8 ms), then swaps in the real RAW render (about 300 ms). Both are prepared for the next photos before you reach them, at screen size and at 100%. 
+
+Other photos are decoded on the graphics chip. On the same Mac, from asking macOS to open a 24-megapixel photo until it is on screen:
+
+| | InstaRaw | Preview |
+|---|---|---|
+| JPEG, app already running | 0.15 s | 0.42 s |
+| JPEG, app closed | 0.59 s | 1.13 s |
+| HEIC, app already running | 0.16 s | 0.91 s |
+| HEIC, app closed | 0.51 s | 1.34 s |
+
+Medians of 4 tries on macOS 27. Large PNG and compressed TIFF files take 0.3 to 0.6 s to decode in any case.
+
+The app uses about 700 MB of memory with 24-megapixel photos, and more with larger ones.
 
 ## Build
 

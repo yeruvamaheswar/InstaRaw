@@ -1,6 +1,7 @@
 import AppKit
 import InstaRawCore
 import os
+import UniformTypeIdentifiers
 
 private let log = Logger(subsystem: "io.github.yeruvamaheswar.instaraw", category: "viewer")
 
@@ -486,41 +487,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         ])
     }
 
-    @objc private func toggleDefault() {
-        let on = DefaultApp.isOn, question = NSAlert()
-        if !on && DefaultApp.mustMoveFirst {
-            question.messageText = "Move InstaRaw to Applications first"
-            question.informativeText = "Then open it from there and choose this again."
-            question.runModal()
+    @objc private func becomeDefault() {
+        if DefaultApp.mustMoveFirst {
+            let first = NSAlert()
+            first.messageText = "Move InstaRaw to Applications first"
+            first.informativeText = "Then open it from there and choose this again."
+            first.runModal()
             return
         }
-        question.messageText = on ? "Stop opening photos with InstaRaw?" : "Open photos with InstaRaw?"
-        question.informativeText = on ? "Each photo type goes back to the app that opened it before."
-            : "Double-clicking a JPEG, PNG, HEIC, TIFF, WebP, RAW or other photo in Finder will open InstaRaw. GIF and Photoshop files keep their app. Choose this menu item again to undo it."
-        question.addButton(withTitle: on ? "Stop" : "Open with InstaRaw")
-        question.addButton(withTitle: "Cancel")
-        guard question.runModal() == .alertFirstButtonReturn else { return }
+        let types = DefaultApp.offered(for: photos.map(\.url))
+        guard !types.isEmpty else { return }
+        changeDefault(types, question: "Open photos with InstaRaw?",
+                      detail: "macOS will ask you once for each type: \(types.map(DefaultApp.name).joined(separator: ", ")). Choose Use “InstaRaw” each time.\n\nTo add another type, open a folder that has it and choose this again.",
+                      button: "Continue", done: "Photos now open in InstaRaw", work: DefaultApp.take)
+    }
+
+    @objc private func stopBeingDefault() {
+        let types = DefaultApp.taken
+        guard !types.isEmpty else { return }
+        changeDefault(types, question: "Stop opening photos with InstaRaw?",
+                      detail: "macOS will ask you once for each type: \(types.map(DefaultApp.name).joined(separator: ", ")). Each goes back to the app that opened it before.",
+                      button: "Continue", done: "Photos open in their earlier apps again") { _ in await DefaultApp.giveBack() }
+    }
+
+    private func changeDefault(_ types: [UTType], question: String, detail: String, button: String, done: String, work: @escaping ([UTType]) async -> [UTType]) {
+        let ask = NSAlert()
+        ask.messageText = question
+        ask.informativeText = detail
+        ask.addButton(withTitle: button)
+        ask.addButton(withTitle: "Cancel")
+        guard ask.runModal() == .alertFirstButtonReturn else { return }
         changingDefault = true
         Task { @MainActor in
-            let failed = on ? await DefaultApp.turnOff() : await DefaultApp.turnOn()
+            let left = await work(types)
             changingDefault = false
-            log.notice("default app \(on ? "off" : "on", privacy: .public), \(failed.count) types failed")
-            let done = NSAlert()
-            if failed.isEmpty { done.messageText = on ? "Photos open in their earlier apps again" : "Photos now open in InstaRaw" } else {
-                done.alertStyle = .warning
-                done.messageText = "\(failed.count) photo types were not changed"
-                done.informativeText = failed.joined(separator: ", ")
-            }
-            done.runModal()
+            log.notice("default app: \(types.count - left.count) of \(types.count) types changed")
+            let result = NSAlert()
+            result.messageText = left.isEmpty ? done : "Not changed: \(left.map(DefaultApp.name).joined(separator: ", "))"
+            result.runModal()
         }
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if NSApp.modalWindow != nil { return false }
         switch item.action {
-        case #selector(toggleDefault):
-            item.state = DefaultApp.isOn ? .on : .off
-            return !changingDefault
+        case #selector(becomeDefault): return !changingDefault && !DefaultApp.offered(for: photos.map(\.url)).isEmpty
+        case #selector(stopBeingDefault): return !changingDefault && !DefaultApp.taken.isEmpty
         case #selector(copyKeepers): return copying == nil && trashing == 0 && !keepers.isEmpty
         case #selector(trashRejects): return copying == nil && !rejects.isEmpty
         case #selector(trashCurrent): return copying == nil && !photos.isEmpty
@@ -548,7 +560,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu("InstaRaw", [
             NSMenuItem(title: "About InstaRaw", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""),
             NSMenuItem.separator(),
-            NSMenuItem(title: "Open Photos with InstaRaw by Default…", action: #selector(toggleDefault), keyEquivalent: ""),
+            NSMenuItem(title: "Open Photos with InstaRaw by Default…", action: #selector(becomeDefault), keyEquivalent: ""),
+            NSMenuItem(title: "Stop Opening Photos by Default…", action: #selector(stopBeingDefault), keyEquivalent: ""),
             NSMenuItem.separator(),
             NSMenuItem(title: "Quit InstaRaw", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
         ])
