@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 
 public struct Photo: Equatable {
@@ -15,7 +16,15 @@ public enum Library {
         UTType(filenameExtension: url.pathExtension)?.conforms(to: .rawImage) ?? false
     }
 
-    /// RAW photos under `folder`, sorted by path. Hidden files are skipped, which includes the "._" files macOS leaves on cards.
+    /// The filename endings of every image type macOS can read.
+    private static let endings: Set<String> = {
+        let types = (CGImageSourceCopyTypeIdentifiers() as? [String] ?? []).compactMap { UTType($0) }.filter { $0.conforms(to: .image) }
+        return Set(types.flatMap { $0.tags[.filenameExtension] ?? [] }.map { $0.lowercased() })
+    }()
+
+    public static func isPhoto(_ url: URL) -> Bool { endings.contains(url.pathExtension.lowercased()) || isRAW(url) }
+
+    /// Photos under `folder`, sorted by path. Hidden files are skipped, which includes the "._" files macOS leaves on cards.
     public static func scan(_ folder: URL, recursive: Bool = true) throws -> [Photo] {
         // The enumerator hides an unreadable top folder, so read it once here to surface that error.
         _ = try FileManager.default.contentsOfDirectory(atPath: folder.path)
@@ -23,7 +32,7 @@ public enum Library {
         if !recursive { options.insert(.skipsSubdirectoryDescendants) }
         guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: options) else { return [] }
         var photos: [Photo] = []
-        for case let url as URL in files where isRAW(url) {
+        for case let url as URL in files where isPhoto(url) {
             if let photo = photo(at: url) { photos.append(photo) }
         }
         return sorted(photos)

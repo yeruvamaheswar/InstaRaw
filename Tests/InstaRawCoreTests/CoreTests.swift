@@ -20,10 +20,10 @@ final class CoreTests: XCTestCase {
         return url
     }
 
-    func testScanFindsRAWInSubfoldersInOrder() throws {
-        for path in ["card/b/A10.ARW", "card/b/A9.ARW", "card/a/Z.dng", "card/a/x.jpg", "card/b/._A9.ARW"] { try write(path, "x") }
+    func testScanFindsPhotosInSubfoldersInOrder() throws {
+        for path in ["card/b/A10.ARW", "card/b/A9.JPG", "card/a/Z.dng", "card/a/z2.heic", "card/a/x.txt", "card/a/x.pdf", "card/a/x.xmp", "card/b/._A9.ARW"] { try write(path, "x") }
         let card = root.appendingPathComponent("card")
-        XCTAssertEqual(try Library.scan(card).map(\.name), ["Z.dng", "A9.ARW", "A10.ARW"])
+        XCTAssertEqual(try Library.scan(card).map(\.name), ["Z.dng", "z2.heic", "A9.JPG", "A10.ARW"])
         XCTAssertEqual(try Library.scan(card, recursive: false).count, 0)
         XCTAssertThrowsError(try Library.scan(root.appendingPathComponent("missing")))
     }
@@ -192,13 +192,77 @@ final class CoreTests: XCTestCase {
         visit(0) { loader.best(0) != nil }
     }
 
+    /// The color near the top left corner of a decoded photo, as (red, green, blue) from 0 to 255.
+    private func corner(_ photo: DecodedPhoto) throws -> [Int] {
+        let surface = try XCTUnwrap(photo.contents as? IOSurface)
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        let pixel = surface.baseAddress.assumingMemoryBound(to: UInt8.self) + 4 * surface.bytesPerRow + 16
+        return [Int(pixel[2]), Int(pixel[1]), Int(pixel[0])]
+    }
+
+    /// Quarters: red, green / blue, white. With `clear`, the red quarter is see-through instead.
+    private func quarters(_ name: String, _ type: String, orientation: Int = 1, clear: Bool = false, width: Int = 64) throws -> URL {
+        let half = width / 2, canvas = CGContext(data: nil, width: width, height: half, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        for (x, y, color) in [(0, 1, (1, 0, 0)), (1, 1, (0, 1, 0)), (0, 0, (0, 0, 1)), (1, 0, (1, 1, 1))] as [(Int, Int, (CGFloat, CGFloat, CGFloat))] where !(clear && x == 0 && y == 1) {
+            canvas.setFillColor(red: color.0, green: color.1, blue: color.2, alpha: 1)
+            canvas.fill(CGRect(x: x * half, y: y * half / 2, width: half, height: half / 2))
+        }
+        let url = root.appendingPathComponent(name), writer = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type as CFString, 1, nil), type)
+        CGImageDestinationAddImage(writer, canvas.makeImage()!, [kCGImagePropertyOrientation: orientation, kCGImageDestinationLossyCompressionQuality: 1] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(writer), type)
+        return url
+    }
+
+    func testOtherFormatsAreUprightAtEverySize() throws {
+        // Every way a file can be turned or mirrored. `corner` is what belongs in the top left.
+        let red = [1, 0, 0], green = [0, 1, 0], blue = [0, 0, 1], white = [1, 1, 1]
+        for (name, type) in [("a.jpg", "public.jpeg"), ("a.tif", "public.tiff"), ("a.png", "public.png"), ("a.heic", "public.heic")] {
+            for (orientation, expected) in [(1, red), (2, green), (3, white), (4, blue), (5, red), (6, blue), (7, white), (8, green)] {
+                let url = try quarters(name, type, orientation: orientation, width: 256), size = orientation >= 5 ? CGSize(width: 128, height: 256) : CGSize(width: 256, height: 128)
+                let small = try XCTUnwrap(Decoder.preview(url, maxPixels: 64)), (full, screen) = try Decoder.full(url, screenPixels: 100)
+                for (photo, longest) in [(small, 64), (full, 256), (screen, 100)] {
+                    XCTAssertEqual(photo.fullSize, size, "\(name) \(orientation)")
+                    XCTAssertEqual(try corner(photo).map { $0 > 127 ? 1 : 0 }, expected, "\(name) \(orientation)")
+                    let surface = try XCTUnwrap(photo.contents as? IOSurface)
+                    XCTAssertEqual(max(surface.width, surface.height), longest, "\(name) \(orientation)")
+                }
+            }
+        }
+    }
+
+    func testSeeThroughPhotosGetAGrayBackdrop() throws {
+        for (name, type) in [("a.png", "public.png"), ("a.tif", "public.tiff")] {
+            let color = try corner(Decoder.full(quarters(name, type, clear: true), screenPixels: 3456).full)
+            XCTAssertTrue(color.allSatisfy { abs($0 - 153) <= 3 }, "\(name) \(color)")
+        }
+    }
+
+    func testAPanoramaIsScaledToWhatTheScreenCanShow() throws {
+        let url = root.appendingPathComponent("wide.jpg"), canvas = CGContext(data: nil, width: 20000, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let writer = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil)!
+        CGImageDestinationAddImage(writer, canvas.makeImage()!, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let full = try Decoder.full(url, screenPixels: 3456).full
+        XCTAssertEqual(full.fullSize, CGSize(width: 20000, height: 100))
+        XCTAssertEqual((full.contents as? IOSurface)?.width, 16384)
+    }
+
+    func testAPhotoThatIsNotAPhotoGivesAnError() throws {
+        for name in ["a.jpg", "a.png", "a.heic", "a.tif"] {
+            let url = try write(name, "not a photo")
+            XCTAssertNil(Decoder.preview(url, maxPixels: 1616))
+            XCTAssertThrowsError(try Decoder.full(url, screenPixels: 3456))
+        }
+    }
+
     /// Runs on real photos: INSTARAW_PHOTOS=/path/to/folder swift test
     func testRealPhotosDecode() throws {
         guard let path = ProcessInfo.processInfo.environment["INSTARAW_PHOTOS"] else { throw XCTSkip("INSTARAW_PHOTOS not set") }
         let photos = try Library.scan(URL(fileURLWithPath: path))
         for photo in photos.prefix(12) {
             let start = Date(), preview = try XCTUnwrap(Decoder.preview(photo.url, maxPixels: 1616)), a = Date()
-            let raw = try Decoder.raw(photo.url, screenPixels: 3456), b = Date()
+            let raw = try Decoder.full(photo.url, screenPixels: 3456), b = Date()
             XCTAssertEqual(preview.fullSize, raw.full.fullSize)
             print(photo.name, raw.full.fullSize, String(format: "ms: preview %.1f raw %.0f", a.timeIntervalSince(start) * 1000, b.timeIntervalSince(a) * 1000))
         }

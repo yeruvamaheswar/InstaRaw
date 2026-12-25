@@ -4,7 +4,7 @@ import os
 
 private let log = Logger(subsystem: "io.github.yeruvamaheswar.instaraw", category: "viewer")
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private var window: NSWindow!
     private let photoView = PhotoView()
     private let strip = Strip()
@@ -23,6 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// The photo on screen. It trails the current photo until the first picture is decoded.
     private var shown: URL?
     private var opened: (folder: URL, recursive: Bool)?
+    private var changingDefault = false
+    private static let welcome = "Open a photo, folder or camera card with ⌘O, or drop one here."
     private var trashed: [[Trash.Moved]] = []
     private var trashing = 0
     /// Folder scans, deletes and undos run one at a time, so a scan never sees a delete half done.
@@ -34,21 +36,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: Start and quit
 
-    func applicationWillFinishLaunching(_ notification: Notification) { buildMenu(); buildWindow() }
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        buildMenu()
+        buildWindow()
+        // Before any photo opens, so the first one already shows its mark.
         do {
             let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             marks = try Marks(file: support.appendingPathComponent("InstaRaw/marks.json"))
-        } catch { alert("Saved marks cannot be read, so marking is off.", error) }
+        } catch { DispatchQueue.main.async { self.alert("Saved marks cannot be read, so marking is off.", error) } }
         strip.markFor = { [weak self] in self?.marks?[$0] }
-        if photos.isEmpty && openCount == 0 { say("Open a folder or camera card with ⌘O, or drop one here.") }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if photos.isEmpty && openCount == 0 { say(Self.welcome) }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(photoView)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// The app stays ready after its window closes, so the next photo opens at once. It keeps no pictures in memory.
+    func windowWillClose(_ notification: Notification) {
+        openCount += 1
+        opened = nil
+        clear()
+        window.title = "InstaRaw"
+        say(Self.welcome)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { window.makeKeyAndOrderFront(nil) }
+        return true
+    }
+
     /// A copy or delete in progress finishes before the app quits.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard copying != nil || trashing > 0 else { return .terminateNow }
@@ -63,56 +82,98 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
-        panel.allowedContentTypes = [.rawImage]
-        panel.message = "Choose a folder, a camera card or a RAW photo"
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose photos, a folder or a camera card"
         if panel.runModal() == .OK { open(panel.urls) }
     }
 
-    /// A folder opens with its subfolders. A photo opens with the photos beside it.
+    /// A folder opens with its subfolders. One photo opens with the photos beside it. Several photos open as they are.
     private func open(_ urls: [URL]) {
         guard let url = urls.first else { return }
+        window.makeKeyAndOrderFront(nil)
         openCount += 1
-        let count = openCount
-        let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-        let folder = isFolder ? url : url.deletingLastPathComponent()
-        if photos.isEmpty { say("Looking for RAW photos…") }
-        fileQueue.async {
-            let result = Result { try Library.scan(folder, recursive: isFolder) }
-            DispatchQueue.main.async {
-                guard count == self.openCount else { return }
-                switch result {
-                case .success(let found):
-                    self.opened = (folder, isFolder)
-                    log.notice("opened a folder with \(found.count) RAW photos")
-                    self.show(found, in: folder, first: isFolder ? nil : url)
-                case .failure(let error):
-                    if self.photos.isEmpty { self.say("Open a folder or camera card with ⌘O, or drop one here.") }
-                    self.alert("\(folder.lastPathComponent) cannot be opened.", error)
-                }
+        let picked = urls.filter(Library.isPhoto).compactMap(Library.photo)
+        if picked.count > 1 {
+            opened = nil
+            show(Library.sorted(picked), title: "\(picked.count) photos")
+        } else if let photo = picked.first { open(photo) } else {
+            let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            open(folder: isFolder ? url : url.deletingLastPathComponent(), recursive: isFolder)
+        }
+    }
+
+    private func open(folder: URL, recursive: Bool) {
+        if photos.isEmpty { say("Looking for photos…") }
+        scan(folder, recursive: recursive) { result in
+            switch result {
+            case .success(let found):
+                self.opened = (folder, recursive)
+                self.show(found, title: folder.lastPathComponent)
+            case .failure(let error):
+                if self.photos.isEmpty { self.say(Self.welcome) }
+                self.alert("\(folder.lastPathComponent) cannot be opened.", error)
             }
         }
     }
 
-    private func show(_ found: [Photo], in folder: URL, first: URL?) {
+    /// Shows the photo at once, then lists the photos beside it.
+    private func open(_ photo: Photo) {
+        let folder = photo.url.deletingLastPathComponent()
+        if let listed = photos.firstIndex(where: { $0.key == photo.key && same($0.url, photo.url) }) {
+            go(to: listed, askedAt: ProcessInfo.processInfo.systemUptime)
+            guard let opened, !opened.recursive else { return }
+        } else {
+            show([photo], title: folder.lastPathComponent)
+        }
+        opened = (folder, false)
+        scan(folder, recursive: false) { result in
+            guard case .success(var found) = result else { return self.tell("Only this photo is listed, the folder cannot be read") }
+            // The list keeps the photo as it was opened, so it is not decoded again.
+            if let place = found.firstIndex(where: { same($0.url, photo.url) }) {
+                if let listed = self.photos.first(where: { same($0.url, photo.url) }) { found[place] = listed } else { found.remove(at: place) }
+            }
+            if found != self.photos { self.change(found, current: self.current) }
+        }
+    }
+
+    /// The answer is dropped when something else was opened in the meantime.
+    private func scan(_ folder: URL, recursive: Bool, done: @escaping (Result<[Photo], Error>) -> Void) {
+        let count = openCount
+        fileQueue.async {
+            let result = Result { try Library.scan(folder, recursive: recursive) }
+            DispatchQueue.main.async {
+                guard count == self.openCount else { return }
+                if case .success(let found) = result { log.notice("listed a folder with \(found.count) photos") }
+                done(result)
+            }
+        }
+    }
+
+    private func clear() {
         loader?.stop()
-        photos = found
+        loader = nil
+        photos = []
         index = 0
         shown = nil
         step = 1
-        window.title = folder.lastPathComponent
-        strip.load(found)
+        strip.load([])
         photoView.show(nil)
-        guard !found.isEmpty else {
-            loader = nil
-            nameLabel.stringValue = ""
-            stateLabel.stringValue = ""
-            return say("No RAW photos in \(folder.lastPathComponent).")
-        }
+        nameLabel.stringValue = ""
+        stateLabel.stringValue = ""
+    }
+
+    private func show(_ found: [Photo], title: String) {
+        clear()
+        window.title = title
+        guard !found.isEmpty else { return say("No photos in \(title).") }
+        say(nil)
+        photos = found
+        strip.load(found)
         let loader = Loader(photos: found)
         loader.onLoad = { [weak self] url in if let self, self.current?.url == url { self.display() } }
         self.loader = loader
-        let start = first.flatMap { url in found.firstIndex { $0.url.standardizedFileURL.path == url.standardizedFileURL.path } } ?? 0
-        go(to: start, askedAt: ProcessInfo.processInfo.systemUptime)
+        go(to: 0, askedAt: ProcessInfo.processInfo.systemUptime)
     }
 
     // MARK: Move and display
@@ -170,9 +231,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if let copying { parts.append(copying) }
         if let notice { parts.append(notice) }
         if let best = loader.best(index, zoomed: photoView.zoomed) {
-            if loader.error(index) != nil { parts.append("Preview only, RAW cannot be read") }
+            let kind = photos[index].url.pathExtension.uppercased()
+            if loader.error(index) != nil { parts.append("Preview only, \(kind) cannot be read") }
             else if photoView.zoomed { parts.append(best.quality == .full ? "100%" : "Loading 100%…") }
-            else { parts.append(best.quality == .preview ? "Preview" : "RAW") }
+            else if Library.isRAW(photos[index].url) { parts.append(best.quality == .preview ? "Preview" : "RAW") }
+            else { parts.append(kind) }
         }
         switch marks?[photos[index]] {
         case .keep: parts.append("✓ Keep")
@@ -383,6 +446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         window.contentMinSize = NSSize(width: 600, height: 400)
         window.collectionBehavior = .fullScreenPrimary
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.center()
         window.setFrameAutosaveName("viewer")
         photoView.onKey = { [weak self] in self?.key($0) ?? false }
@@ -422,9 +486,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         ])
     }
 
+    @objc private func toggleDefault() {
+        let on = DefaultApp.isOn, question = NSAlert()
+        if !on && DefaultApp.mustMoveFirst {
+            question.messageText = "Move InstaRaw to Applications first"
+            question.informativeText = "Then open it from there and choose this again."
+            question.runModal()
+            return
+        }
+        question.messageText = on ? "Stop opening photos with InstaRaw?" : "Open photos with InstaRaw?"
+        question.informativeText = on ? "Each photo type goes back to the app that opened it before."
+            : "Double-clicking a JPEG, PNG, HEIC, TIFF, WebP, RAW or other photo in Finder will open InstaRaw. GIF and Photoshop files keep their app. Choose this menu item again to undo it."
+        question.addButton(withTitle: on ? "Stop" : "Open with InstaRaw")
+        question.addButton(withTitle: "Cancel")
+        guard question.runModal() == .alertFirstButtonReturn else { return }
+        changingDefault = true
+        Task { @MainActor in
+            let failed = on ? await DefaultApp.turnOff() : await DefaultApp.turnOn()
+            changingDefault = false
+            log.notice("default app \(on ? "off" : "on", privacy: .public), \(failed.count) types failed")
+            let done = NSAlert()
+            if failed.isEmpty { done.messageText = on ? "Photos open in their earlier apps again" : "Photos now open in InstaRaw" } else {
+                done.alertStyle = .warning
+                done.messageText = "\(failed.count) photo types were not changed"
+                done.informativeText = failed.joined(separator: ", ")
+            }
+            done.runModal()
+        }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if NSApp.modalWindow != nil { return false }
         switch item.action {
+        case #selector(toggleDefault):
+            item.state = DefaultApp.isOn ? .on : .off
+            return !changingDefault
         case #selector(copyKeepers): return copying == nil && trashing == 0 && !keepers.isEmpty
         case #selector(trashRejects): return copying == nil && !rejects.isEmpty
         case #selector(trashCurrent): return copying == nil && !photos.isEmpty
@@ -452,6 +548,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu("InstaRaw", [
             NSMenuItem(title: "About InstaRaw", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""),
             NSMenuItem.separator(),
+            NSMenuItem(title: "Open Photos with InstaRaw by Default…", action: #selector(toggleDefault), keyEquivalent: ""),
+            NSMenuItem.separator(),
             NSMenuItem(title: "Quit InstaRaw", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
         ])
         let delete = NSMenuItem(title: "Move Rejects to Trash…", action: #selector(trashRejects), keyEquivalent: "\u{8}")
@@ -475,6 +573,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.mainMenu = bar
     }
 }
+
+/// Finder and a folder scan can spell the same path differently.
+private func same(_ a: URL, _ b: URL) -> Bool { a == b || a.resolvingSymlinksInPath().path == b.resolvingSymlinksInPath().path }
 
 let app = NSApplication.shared
 let delegate = AppDelegate()

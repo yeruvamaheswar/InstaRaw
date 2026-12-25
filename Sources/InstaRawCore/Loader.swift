@@ -100,7 +100,7 @@ public final class Loader {
             guard let operation, !operation.isCancelled else { return }
             let result: Result<[Quality: DecodedPhoto], Error> = autoreleasepool {
                 guard slot.quality != .preview else { return .success(Decoder.preview(url, maxPixels: 1616).map { [.preview: $0] } ?? [:]) }
-                return Result { try Decoder.raw(url, screenPixels: pixels) }.map { [.full: $0.full, .screen: $0.screen] }
+                return Result { try Decoder.full(url, screenPixels: pixels) }.map { [.full: $0.full, .screen: $0.screen] }
             }
             DispatchQueue.main.async {
                 guard let self, self.running[slot] === operation else { return }
