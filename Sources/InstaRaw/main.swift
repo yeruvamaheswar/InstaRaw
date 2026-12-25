@@ -86,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// macOS sends one selection in several parts, one for each photo type. Parts that arrive together are joined.
     func application(_ application: NSApplication, open urls: [URL]) {
         let now = ProcessInfo.processInfo.systemUptime
-        sent = now - sentAt < 0.3 ? sent + urls : urls
+        sent = now - sentAt < 0.3 ? sent + urls.filter { !sent.contains($0) } : urls
         sentAt = now
         open(sent)
     }
