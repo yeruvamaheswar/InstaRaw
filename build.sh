@@ -9,6 +9,8 @@ app=dist/InstaRaw.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$(swift build "$@" --show-bin-path)/InstaRaw" "$app/Contents/MacOS/"
+# Debug records hold the folder names of the Mac that built the app.
+strip -S -x "$app/Contents/MacOS/InstaRaw"
 cp assets/InstaRaw.icns "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
