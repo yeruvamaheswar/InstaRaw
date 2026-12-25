@@ -5,8 +5,9 @@ import UniformTypeIdentifiers
 /// macOS asks the user to approve every single type, so only the types this user needs are offered.
 enum DefaultApp {
     private static let saved = "appsBeforeInstaRaw"
-    private static var before: [String: String] {
-        get { UserDefaults.standard.dictionary(forKey: saved) as? [String: String] ?? [:] }
+    /// For each type, the earlier app's path and its identifier, which finds the app if it was moved.
+    private static var before: [String: [String]] {
+        get { UserDefaults.standard.dictionary(forKey: saved) as? [String: [String]] ?? [:] }
         set { UserDefaults.standard.set(newValue, forKey: saved) }
     }
 
@@ -33,9 +34,9 @@ enum DefaultApp {
     /// Returns the types that InstaRaw does not open afterwards, for example because the user kept the other app.
     static func take(_ types: [UTType]) async -> [UTType] {
         for type in types {
-            let old = app(for: type)?.path
+            let old = app(for: type).map { [$0.path, Bundle(url: $0)?.bundleIdentifier ?? ""] }
             try? await NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpen: type)
-            if isOurs(type) { before[type.identifier] = old ?? "" }
+            if isOurs(type) { before[type.identifier] = old ?? [] }
         }
         return types.filter { !isOurs($0) }
     }
@@ -44,8 +45,10 @@ enum DefaultApp {
     static func giveBack() async -> [UTType] {
         let types = taken
         for type in types {
-            let old = before[type.identifier] ?? "", app = FileManager.default.fileExists(atPath: old) ? old : "/System/Applications/Preview.app"
-            try? await NSWorkspace.shared.setDefaultApplication(at: URL(fileURLWithPath: app), toOpen: type)
+            let old = before[type.identifier] ?? []
+            let here = old.first.flatMap { FileManager.default.fileExists(atPath: $0) ? URL(fileURLWithPath: $0) : nil }
+            let app = here ?? old.last.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) } ?? URL(fileURLWithPath: "/System/Applications/Preview.app")
+            try? await NSWorkspace.shared.setDefaultApplication(at: app, toOpen: type)
             if !isOurs(type) { before[type.identifier] = nil }
         }
         return types.filter(isOurs)

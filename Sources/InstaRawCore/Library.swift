@@ -7,6 +7,7 @@ public struct Photo: Equatable {
     /// Name, size and date: marks follow a photo from the card to the disk, and two cards never mix.
     public let key: String
     public var name: String { url.lastPathComponent }
+    public init(url: URL, key: String) { self.url = url; self.key = key }
 }
 
 public enum Library {

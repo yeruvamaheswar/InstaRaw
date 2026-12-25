@@ -21,6 +21,9 @@ public enum Decoder {
     private static let context = CIContext(options: [.cacheIntermediates: false])
     private static let displayP3 = CGColorSpace(name: CGColorSpace.displayP3)!
 
+    /// Core Image keeps memory for the next photo. This gives it back.
+    public static func freeMemory() { context.clearCaches() }
+
     /// A quick, small picture. For RAW it is the JPEG the camera stored in the file, and nil when there is none.
     public static func preview(_ url: URL, maxPixels: Int) -> DecodedPhoto? {
         guard Library.isRAW(url) else { return photo(url, maxPixels: maxPixels) }

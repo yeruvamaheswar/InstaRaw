@@ -23,8 +23,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var quitting = false
     /// The photo on screen. It trails the current photo until the first picture is decoded.
     private var shown: URL?
-    private var opened: (folder: URL, recursive: Bool)?
+    /// Which files belong in the list, so a photo put back from the Trash returns to it.
+    private var belongs: (URL) -> Bool = { _ in false }
+    private var withSubfolders = false
+    /// Counts deletes and undos. A folder scan that overlaps one is out of date.
+    private var fileChanges = 0
     private var changingDefault = false
+    private var sent: [URL] = []
+    private var sentAt: TimeInterval = 0
     private static let welcome = "Open a photo, folder or camera card with ⌘O, or drop one here."
     private var trashed: [[Trash.Moved]] = []
     private var trashing = 0
@@ -58,10 +64,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The app stays ready after its window closes, so the next photo opens at once. It keeps no pictures in memory.
     func windowWillClose(_ notification: Notification) {
         openCount += 1
-        opened = nil
+        belongs = { _ in false }
         clear()
         window.title = "InstaRaw"
         say(Self.welcome)
+        // Wait for the last decodes to end before their memory is given back.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if self.photos.isEmpty { Decoder.freeMemory() } }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -75,7 +83,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         quitting = true
         return .terminateLater
     }
-    func application(_ application: NSApplication, open urls: [URL]) { open(urls) }
+    /// macOS sends one selection in several parts, one for each photo type. Parts that arrive together are joined.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let now = ProcessInfo.processInfo.systemUptime
+        sent = now - sentAt < 0.3 ? sent + urls : urls
+        sentAt = now
+        open(sent)
+    }
 
     // MARK: Open
 
@@ -96,7 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         openCount += 1
         let picked = urls.filter(Library.isPhoto).compactMap(Library.photo)
         if picked.count > 1 {
-            opened = nil
+            let paths = Set(picked.map { $0.url.resolvingSymlinksInPath().path })
+            belongs = { paths.contains($0.resolvingSymlinksInPath().path) }
+            withSubfolders = false
             show(Library.sorted(picked), title: "\(picked.count) photos")
         } else if let photo = picked.first { open(photo) } else {
             let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
@@ -109,7 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         scan(folder, recursive: recursive) { result in
             switch result {
             case .success(let found):
-                self.opened = (folder, recursive)
+                self.nowIn(folder, recursive: recursive)
                 self.show(found, title: folder.lastPathComponent)
             case .failure(let error):
                 if self.photos.isEmpty { self.say(Self.welcome) }
@@ -123,28 +139,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let folder = photo.url.deletingLastPathComponent()
         if let listed = photos.firstIndex(where: { $0.key == photo.key && same($0.url, photo.url) }) {
             go(to: listed, askedAt: ProcessInfo.processInfo.systemUptime)
-            guard let opened, !opened.recursive else { return }
+            // The folder above is open, and its longer list stays.
+            if withSubfolders { return }
+            window.title = folder.lastPathComponent
         } else {
             show([photo], title: folder.lastPathComponent)
         }
-        opened = (folder, false)
+        nowIn(folder, recursive: false)
         scan(folder, recursive: false) { result in
             guard case .success(var found) = result else { return self.tell("Only this photo is listed, the folder cannot be read") }
             // The list keeps the photo as it was opened, so it is not decoded again.
-            if let place = found.firstIndex(where: { same($0.url, photo.url) }) {
-                if let listed = self.photos.first(where: { same($0.url, photo.url) }) { found[place] = listed } else { found.remove(at: place) }
-            }
+            if let place = found.firstIndex(where: { same($0.url, photo.url) }), found[place].key == photo.key { found[place] = Photo(url: photo.url, key: photo.key) }
             if found != self.photos { self.change(found, current: self.current) }
         }
     }
 
-    /// The answer is dropped when something else was opened in the meantime.
+    private func nowIn(_ folder: URL, recursive: Bool) {
+        belongs = { Library.contains($0, in: folder, recursive: recursive) }
+        withSubfolders = recursive
+    }
+
+    /// The answer is dropped when something else was opened in the meantime, and read again after a delete or undo.
     private func scan(_ folder: URL, recursive: Bool, done: @escaping (Result<[Photo], Error>) -> Void) {
-        let count = openCount
+        let count = openCount, changes = fileChanges
         fileQueue.async {
             let result = Result { try Library.scan(folder, recursive: recursive) }
             DispatchQueue.main.async {
                 guard count == self.openCount else { return }
+                guard changes == self.fileChanges else { return self.scan(folder, recursive: recursive, done: done) }
                 if case .success(let found) = result { log.notice("listed a folder with \(found.count) photos") }
                 done(result)
             }
@@ -349,6 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let gone = Set(chosen.map(\.url))
         let next = photos[index...].first { !gone.contains($0.url) } ?? photos[..<index].last { !gone.contains($0.url) }
         trashing += 1
+        fileChanges += 1
         change(photos.filter { !gone.contains($0.url) }, current: next)
         fileQueue.async {
             let result = Trash.move(chosen)
@@ -371,6 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func undoTrash() {
         guard copying == nil, trashing == 0, let last = trashed.popLast() else { return NSSound.beep() }
         trashing += 1
+        fileChanges += 1
         fileQueue.async {
             let result = Trash.restore(last)
             log.notice("put back \(result.restored.count) from the Trash, \(result.failed.count) failed")
@@ -391,9 +415,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// Lists photos again if they belong to the open folder. Each is read from disk, because its file may have been replaced.
     private func putBack(_ returned: [Photo]) {
-        guard let opened else { return }
         let listed = Set(photos.map(\.url.path))
-        let back = returned.filter { !listed.contains($0.url.path) && Library.contains($0.url, in: opened.folder, recursive: opened.recursive) }
+        let back = returned.filter { !listed.contains($0.url.path) && belongs($0.url) }
             .compactMap { Library.photo(at: $0.url) }
         if !back.isEmpty { change(Library.sorted(photos + back), current: back.first) }
     }

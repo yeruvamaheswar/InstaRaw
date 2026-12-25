@@ -47,20 +47,20 @@ It opens every RAW format that macOS supports. Sony ARW files take the fastest p
 
 ## How it is fast
 
-A RAW file contains a JPEG preview. InstaRaw reads it directly from Sony files (about 8 ms), then swaps in the real RAW render (about 300 ms). Both are prepared for the next photos before you reach them, at screen size and at 100%. 
+A RAW file contains a JPEG preview. InstaRaw reads it directly from Sony files (about 8 ms), then swaps in the real RAW render (about 300 ms). Both are prepared for the next photos before you reach them, at screen size and at 100%.
 
 Other photos are decoded on the graphics chip. On the same Mac, from asking macOS to open a 24-megapixel photo until it is on screen:
 
 | | InstaRaw | Preview |
 |---|---|---|
-| JPEG, app already running | 0.15 s | 0.42 s |
-| JPEG, app closed | 0.59 s | 1.13 s |
-| HEIC, app already running | 0.16 s | 0.91 s |
-| HEIC, app closed | 0.51 s | 1.34 s |
+| JPEG, app already running | 0.15 s | 0.43 s |
+| JPEG, app closed | 0.59 s | 0.93 s |
+| HEIC, app already running | 0.16 s | 0.93 s |
+| HEIC, app closed | 0.49 s | 1.33 s |
 
-Medians of 4 tries on macOS 27. Large PNG and compressed TIFF files take 0.3 to 0.6 s to decode in any case.
+Medians of 3 tries on macOS 27. Large PNG and compressed TIFF files take 0.3 to 0.6 s to decode in any case.
 
-The app uses about 700 MB of memory with 24-megapixel photos, and more with larger ones.
+The app uses 1 to 2 GB of memory with 24-megapixel photos, and more with larger ones. It gives most of it back when you close the window.
 
 ## Build
 

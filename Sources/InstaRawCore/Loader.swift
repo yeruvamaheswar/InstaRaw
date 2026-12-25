@@ -112,6 +112,7 @@ public final class Loader {
                 case .failure(let error): self.errors[url] = error
                 }
                 self.onLoad(url)
+                if self.running.isEmpty { DispatchQueue.global(qos: .utility).async { Decoder.freeMemory() } }
             }
         }
         if let first { operation.addDependency(first) }
