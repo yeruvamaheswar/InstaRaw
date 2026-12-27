@@ -5,6 +5,7 @@ import InstaRawCore
 final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDelegate {
     var onSelect: (Int) -> Void = { _ in }
     var markFor: (Photo) -> Mark? = { _ in nil }
+    var starsFor: (Photo) -> Int = { _ in 0 }
     private let list = QuietCollectionView()
     private var photos: [Photo] = []
     private var current = 0
@@ -59,8 +60,10 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
 
     func refresh(_ index: Int) {
         guard photos.indices.contains(index), let cell = list.item(at: IndexPath(item: index, section: 0)) as? Cell else { return }
-        cell.style(current: index == current, mark: markFor(photos[index]))
+        cell.style(current: index == current, mark: markFor(photos[index]), stars: starsFor(photos[index]))
     }
+
+    func refreshAll() { list.indexPathsForVisibleItems().forEach { refresh($0.item) } }
 
     func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { photos.count }
 
@@ -69,7 +72,7 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         // The key has the file's date, so another card at the same path never shows old thumbnails.
         let photo = photos[path.item], key = photo.key as NSString
         cell.photo = photo
-        cell.style(current: path.item == current, mark: markFor(photo))
+        cell.style(current: path.item == current, mark: markFor(photo), stars: starsFor(photo))
         cell.picture.contents = cache.object(forKey: key)
         cell.view.setAccessibilityLabel(photo.name)
         guard cell.picture.contents == nil else { return cell }
@@ -106,6 +109,7 @@ private final class Cell: NSCollectionViewItem {
     weak var operation: Operation?
     let picture = CALayer()
     private let badge = NSTextField(labelWithString: "")
+    private let rating = NSTextField(labelWithString: "")
 
     override func loadView() {
         view = NSView(frame: NSRect(x: 0, y: 0, width: 96, height: 64))
@@ -118,8 +122,13 @@ private final class Cell: NSCollectionViewItem {
         view.layer?.addSublayer(picture)
         badge.frame = NSRect(x: 5, y: 42, width: 24, height: 18)
         badge.font = .boldSystemFont(ofSize: 14)
-        badge.shadow = { let s = NSShadow(); s.shadowColor = .black; s.shadowBlurRadius = 3; return s }()
-        view.addSubview(badge)
+        rating.frame = NSRect(x: 3, y: 1, width: 90, height: 15)
+        rating.font = .boldSystemFont(ofSize: 11)
+        rating.textColor = .systemYellow
+        for label in [badge, rating] {
+            label.shadow = { let s = NSShadow(); s.shadowColor = .black; s.shadowBlurRadius = 3; return s }()
+            view.addSubview(label)
+        }
         view.setAccessibilityElement(true)
         view.setAccessibilityRole(.button)
     }
@@ -131,10 +140,11 @@ private final class Cell: NSCollectionViewItem {
         picture.contents = nil
     }
 
-    func style(current: Bool, mark: Mark?) {
+    func style(current: Bool, mark: Mark?, stars: Int) {
         view.layer?.borderWidth = current ? 2 : 0
         picture.opacity = mark == .reject ? 0.35 : 1
         badge.stringValue = mark == .keep ? "✓" : mark == .reject ? "✕" : ""
+        rating.stringValue = String(repeating: "★", count: stars)
         badge.textColor = mark == .keep ? .systemGreen : .systemRed
     }
 }

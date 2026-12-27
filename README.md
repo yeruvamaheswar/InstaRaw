@@ -6,7 +6,7 @@ A fast, free photo viewer for Mac, for RAW and every other photo format. Use it 
 
 - **Fast.** On an M1 Pro with 24-megapixel Sony files, the next photo shows in about 2 ms.
 - **Every format.** RAW, JPEG, HEIC, PNG, TIFF, WebP, AVIF, JPEG XL and anything else macOS can read. A GIF shows its first frame.
-- **Safe.** It never edits a photo. Delete moves it to the Trash, and ⌘Z brings it back.
+- **Safe.** It never edits a photo. Stars go in a separate file. Delete moves it to the Trash, and ⌘Z brings it back.
 - **Private.** It never uses the network.
 
 ## Install
@@ -29,12 +29,19 @@ Needs macOS 14 or later. You can also [build it yourself](#build).
 | Pinch | Zoom in and out around the pointer, up to 800%. Scroll with two fingers, or drag, to pan |
 | Space, Z, click, or double-tap with two fingers | Zoom to 100% and back |
 | P, X, U | Keep, reject, clear mark |
+| 1 to 5, 0 | Give a RAW file stars, or clear them |
 | Delete | Move this photo to the Trash |
 | ⌘⌫ | Move all rejects to the Trash, after you confirm |
 | ⌘Z | Undo the last move to the Trash |
 | ⌘E | Copy keepers to a folder. Never replaces a file |
 
 A photo deleted from a camera card stays on the card, in its Trash, until you empty the Trash. Undo works until you quit; after that, use Put Back in the Trash.
+
+## Stars and Lightroom
+
+Stars are saved in a small `.xmp` file beside the RAW file, where Lightroom, Bridge and Capture One look for them. Lightroom reads it when you import the photo. For a photo already in Lightroom, choose Metadata > Read Metadata from File there.
+
+If the `.xmp` file is already there, only its rating changes and your edits stay as they are. Copy Keepers copies the `.xmp` file too. Moving a photo to the Trash leaves it where it was. JPEG, HEIC and DNG files keep their rating inside the photo, which InstaRaw never changes, so they cannot have stars here.
 
 ## What it lists
 

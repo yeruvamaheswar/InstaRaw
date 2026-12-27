@@ -303,4 +303,80 @@ final class CoreTests: XCTestCase {
         port.zoom(by: 1.5, at: .zero, photo: small, view: view)
         XCTAssertEqual(port.scale, 1.5)
     }
+
+    // MARK: Stars
+
+    /// The way Lightroom writes it, with an edit that must survive.
+    private let edited = """
+    <x:xmpmeta xmlns:x="adobe:ns:meta/">
+     <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+      <rdf:Description rdf:about=""
+        xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+        xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+       xmp:Rating="0"
+       crs:Exposure2012="+0.35">
+       <crs:Name>a &amp; b</crs:Name>
+      </rdf:Description>
+     </rdf:RDF>
+    </x:xmpmeta>
+    """
+
+    func testStarsMakeAnXMPFileAndLeaveThePhotoAlone() throws {
+        let raw = try write("card/A.ARW", "raw"), photo = try XCTUnwrap(Library.photo(at: raw)), file = root.appendingPathComponent("card/A.xmp")
+        try Sidecar.set(0, for: photo)
+        XCTAssertFalse(fm.fileExists(atPath: file.path))
+        try Sidecar.set(4, for: photo)
+        XCTAssertEqual(Sidecar.stars(for: photo), 4)
+        // Apple's own reader finds the rating too.
+        let data = try XCTUnwrap(CGImageMetadataCreateFromXMPData(try Data(contentsOf: file) as CFData))
+        XCTAssertEqual(CGImageMetadataCopyStringValueWithPath(data, nil, "xmp:Rating" as CFString) as String?, "4")
+        try Sidecar.set(0, for: photo)
+        XCTAssertEqual(Sidecar.stars(for: photo), 0)
+        XCTAssertEqual(Library.photo(at: raw), photo)
+        XCTAssertFalse(Sidecar.canRate(Photo(url: root.appendingPathComponent("A.jpg"), key: "")))
+        XCTAssertFalse(Sidecar.canRate(Photo(url: root.appendingPathComponent("A.dng"), key: "")))
+    }
+
+    func testStarsKeepLightroomEdits() throws {
+        let photo = try XCTUnwrap(Library.photo(at: try write("card/A.ARW", "raw"))), file = try write("card/A.xmp", edited)
+        try Sidecar.set(5, for: photo)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), edited.replacingOccurrences(of: #"Rating="0""#, with: #"Rating="5""#))
+        // No rating yet, a rating as an element, and no xmp namespace.
+        let without = edited.replacingOccurrences(of: #"   xmp:Rating="0"\#n"#, with: "")
+        XCTAssertEqual(Sidecar.changed(without, to: 3)?.replacingOccurrences(of: #" xmp:Rating="3""#, with: ""), without)
+        XCTAssertEqual(Sidecar.changed(without, to: 0), without)
+        let element = without.replacingOccurrences(of: "<crs:Name>", with: "<xmp:Rating>2</xmp:Rating><crs:Name>")
+        XCTAssertEqual(Sidecar.changed(element, to: 1), element.replacingOccurrences(of: ">2<", with: ">1<"))
+        let bare = without.replacingOccurrences(of: #"    xmlns:xmp="http://ns.adobe.com/xap/1.0/"\#n"#, with: "")
+        try write("card/A.xmp", bare)
+        try Sidecar.set(2, for: photo)
+        XCTAssertEqual(Sidecar.stars(for: photo), 2)
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains(#"crs:Exposure2012="+0.35""#))
+    }
+
+    func testADamagedXMPFileIsLeftAlone() throws {
+        let photo = try XCTUnwrap(Library.photo(at: try write("card/A.ARW", "raw"))), file = root.appendingPathComponent("card/A.xmp")
+        for text in ["not xml", String(edited.prefix(300)), "", "<other/>"] {
+            try write("card/A.xmp", text)
+            XCTAssertThrowsError(try Sidecar.set(3, for: photo))
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), text)
+        }
+        try write("card/A.ARW", "another photo")
+        XCTAssertThrowsError(try Sidecar.set(3, for: photo))
+    }
+
+    func testCopyTakesTheStarsAlong() throws {
+        try write("card/1/A.ARW", "first"); try write("card/1/A.xmp", edited); try write("card/1/A.JPG", "jpeg"); try write("card/2/A.ARW", "second"); try write("card/2/A.xmp", "two")
+        let out = root.appendingPathComponent("out"), photos = try Library.scan(root.appendingPathComponent("card"))
+        try write("out/note.txt", "")
+        XCTAssertEqual(Copier.copy(photos, to: out).failed.count, 0)
+        XCTAssertEqual(try String(contentsOf: out.appendingPathComponent("A.xmp"), encoding: .utf8), edited)
+        XCTAssertEqual(try String(contentsOf: out.appendingPathComponent("A-1.xmp"), encoding: .utf8), "two")
+        // Stars that changed after the copy never replace the file there, and the user hears about it.
+        try write("card/2/A.xmp", "new")
+        let again = Copier.copy(photos, to: out)
+        XCTAssertEqual(again.alreadyThere, 3)
+        XCTAssertEqual(again.failed.map(\.name), ["A.xmp"])
+        XCTAssertEqual(try String(contentsOf: out.appendingPathComponent("A-1.xmp"), encoding: .utf8), "two")
+    }
 }

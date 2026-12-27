@@ -18,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var step = 1
     private var loader: Loader?
     private var marks: Marks?
+    /// Stars read from .xmp files. A photo that is missing here has not been read yet.
+    private var stars: [URL: Int] = [:]
     private var openCount = 0
     private var copying: String?
     private var quitting = false
@@ -52,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             marks = try Marks(file: support.appendingPathComponent("InstaRaw/marks.json"))
         } catch { DispatchQueue.main.async { self.alert("Saved marks cannot be read, so marking is off.", error) } }
         strip.markFor = { [weak self] in self?.marks?[$0] }
+        strip.starsFor = { [weak self] in self?.stars[$0.url] ?? 0 }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -177,6 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         loader?.stop()
         loader = nil
         photos = []
+        stars = [:]
         index = 0
         shown = nil
         step = 1
@@ -196,6 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let loader = Loader(photos: found)
         loader.onLoad = { [weak self] url in if let self, self.current?.url == url { self.display() } }
         self.loader = loader
+        readStars()
         go(to: 0, askedAt: ProcessInfo.processInfo.systemUptime)
     }
 
@@ -265,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .reject: parts.append("✕ Reject")
         case nil: break
         }
+        if let count = stars[photos[index].url], count > 0 { parts.append(String(repeating: "★", count: count)) }
         stateLabel.stringValue = parts.joined(separator: "    ")
     }
 
@@ -287,6 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case "p": mark(.keep)
         case "x": mark(.reject)
         case "u": mark(nil)
+        case let digit? where ("0"..."5").contains(digit): rate(Int(digit)!)
         default: return false
         }
         return true
@@ -300,6 +307,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         do { try marks.set(mark, for: photo) } catch { alert("The mark was not saved.", error) }
         strip.refresh(index)
         updateState()
+    }
+
+    private func rate(_ count: Int) {
+        guard let photo = current, shown == photo.url else { return NSSound.beep() }
+        guard Sidecar.canRate(photo) else { return tell("Stars work on camera RAW files only") }
+        do { try Sidecar.set(count, for: photo); stars[photo.url] = count } catch { alert("The stars were not saved.", error) }
+        strip.refresh(index)
+        updateState()
+    }
+
+    /// Reads the stars of photos new to the list. Stars given in the meantime win.
+    private func readStars() {
+        let unread = photos.filter { stars[$0.url] == nil }, count = openCount
+        guard !unread.isEmpty else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = Dictionary(unread.map { ($0.url, Sidecar.stars(for: $0)) }) { first, _ in first }
+            DispatchQueue.main.async {
+                guard count == self.openCount else { return }
+                self.stars.merge(found) { mine, _ in mine }
+                self.strip.refreshAll()
+                self.updateState()
+            }
+        }
     }
 
     private var keepers: [Photo] { photos.filter { marks?[$0] == .keep } }
@@ -425,6 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func change(_ next: [Photo], current: Photo?) {
         photos = next
         loader?.photos = next
+        readStars()
         index = current.flatMap { photo in next.firstIndex { $0.url == photo.url } } ?? 0
         DispatchQueue.main.async { self.strip.update(self.photos, current: self.index) }
         guard !next.isEmpty else {
@@ -561,6 +592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(trashCurrent): return copying == nil && !photos.isEmpty
         case #selector(undoTrash): return copying == nil && trashing == 0 && !trashed.isEmpty
         case #selector(menuKeep), #selector(menuReject), #selector(menuClear), #selector(menuZoom): return !photos.isEmpty
+        case #selector(menuRate): return current.map(Sidecar.canRate) ?? false
         default: return true
         }
     }
@@ -568,6 +600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func menuKeep() { mark(.keep) }
     @objc private func menuReject() { mark(.reject) }
     @objc private func menuClear() { mark(nil) }
+    @objc private func menuRate(_ item: NSMenuItem) { rate(item.tag) }
     @objc private func menuZoom() { photoView.toggleZoom() }
 
     private func buildMenu() {
@@ -605,6 +638,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             NSMenuItem.separator(),
             NSMenuItem(title: "Zoom to 100% (Space)", action: #selector(menuZoom), keyEquivalent: ""),
         ])
+        menu("Stars", (0...5).reversed().map { count in
+            let item = NSMenuItem(title: count == 0 ? "No Stars (0)" : "\(String(repeating: "★", count: count)) (\(count))", action: #selector(menuRate), keyEquivalent: "")
+            item.tag = count
+            return item
+        })
         menu("View", [full])
         NSApp.mainMenu = bar
     }
