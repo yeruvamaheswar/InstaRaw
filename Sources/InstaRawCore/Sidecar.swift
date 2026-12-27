@@ -69,7 +69,8 @@ public enum Sidecar {
 
     /// The text with only its rating changed, or nil when that is not safe.
     static func changed(_ text: String, to stars: Int) -> String? {
-        guard isXML(text) else { return nil }
+        // Raw text blocks and comments can hold anything, even what looks like a rating. Editors do not write them.
+        guard isXML(text), !text.contains("<![CDATA["), !text.contains("<!--") else { return nil }
         var next = text
         if let place = rating(in: text) {
             next.replaceSubrange(place, with: String(stars))

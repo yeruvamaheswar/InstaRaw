@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var loader: Loader?
     private var marks: Marks?
     /// Stars read from .xmp files. A photo that is missing here has not been read yet.
-    private var stars: [URL: Int] = [:]
+    private var stars: [Photo: Int] = [:]
     private var openCount = 0
     private var copying: String?
     private var quitting = false
@@ -61,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             marks = try Marks(file: support.appendingPathComponent("InstaRaw/marks.json"))
         } catch { DispatchQueue.main.async { self.alert("Saved marks cannot be read, so marking is off.", error) } }
         strip.markFor = { [weak self] in self?.marks?[$0] }
-        strip.starsFor = { [weak self] in self?.stars[$0.url] ?? 0 }
+        strip.starsFor = { [weak self] in self?.stars[$0] ?? 0 }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -374,7 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .reject: parts.append("✕ Reject")
         case nil: break
         }
-        if let count = stars[photo.url], count > 0 { parts.append(String(repeating: "★", count: count)) }
+        if let count = stars[photo], count > 0 { parts.append(String(repeating: "★", count: count)) }
         return parts
     }
 
@@ -448,17 +448,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func rate(_ count: Int) {
         guard let photo = current, shown == photo.url else { return NSSound.beep() }
         guard Sidecar.canRate(photo) else { return tell("Stars work on camera RAW files only") }
-        do { try Sidecar.set(count, for: photo); stars[photo.url] = count } catch { alert("The stars were not saved.", error) }
+        do { try Sidecar.set(count, for: photo); stars[photo] = count } catch { alert("The stars were not saved.", error) }
         strip.refresh(index)
         updateState()
     }
 
     /// Reads the stars of photos new to the list. Stars given in the meantime win.
     private func readStars() {
-        let unread = photos.filter { stars[$0.url] == nil }, loader = loader
+        let unread = photos.filter { stars[$0] == nil }, loader = loader
         guard !unread.isEmpty else { return }
         DispatchQueue.global(qos: .userInitiated).async {
-            let found = Dictionary(unread.map { ($0.url, Sidecar.stars(for: $0)) }) { first, _ in first }
+            let found = Dictionary(unread.map { ($0, Sidecar.stars(for: $0)) }) { first, _ in first }
             DispatchQueue.main.async {
                 guard loader === self.loader else { return }
                 self.stars.merge(found) { mine, _ in mine }

@@ -387,7 +387,7 @@ final class CoreTests: XCTestCase {
 
     func testADamagedXMPFileIsLeftAlone() throws {
         let photo = try XCTUnwrap(Library.photo(at: try write("card/A.ARW", "raw"))), file = root.appendingPathComponent("card/A.xmp")
-        for text in ["not xml", String(edited.prefix(300)), "", "<other/>"] {
+        for text in ["not xml", String(edited.prefix(300)), "", "<other/>", edited.replacingOccurrences(of: "a &amp; b", with: "<![CDATA[<xmp:Rating>2</xmp:Rating>]]>")] {
             try write("card/A.xmp", text)
             XCTAssertThrowsError(try Sidecar.set(3, for: photo))
             XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), text)

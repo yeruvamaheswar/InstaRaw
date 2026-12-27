@@ -2,7 +2,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-public struct Photo: Equatable {
+public struct Photo: Hashable {
     public let url: URL
     /// Name, size and date: marks follow a photo from the card to the disk, and two cards never mix.
     public let key: String
