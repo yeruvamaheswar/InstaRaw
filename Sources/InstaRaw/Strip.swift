@@ -113,7 +113,8 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
     func collectionView(_ view: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) {
         guard let path = paths.first, stacks.indices.contains(path.item) else { return }
         view.deselectItems(at: paths)
-        onSelect(stacks[path.item].lowerBound)
+        let stack = stacks[path.item]
+        onSelect(stack.contains(current) ? current : stack.lowerBound)
     }
 }
 

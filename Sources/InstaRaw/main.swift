@@ -18,8 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The list as single photos, or with each burst as one step.
     private var stacks: [Range<Int>] = []
     private var times: [String: TimeInterval?] = [:]
-    /// The open list whose times are being read now.
-    private var readingTimes: Int?
+    private var readingTimes = false
     private var grouped = UserDefaults.standard.bool(forKey: "groupBursts")
     private var step = 1
     private var loader: Loader?
@@ -190,6 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         photos = []
         stars = [:]
         times = [:]
+        readingTimes = false
         stacks = []
         index = 0
         side = 1
@@ -207,11 +207,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard !found.isEmpty else { return say("No photos in \(title).") }
         say(nil)
         photos = found
-        regroup()
-        strip.load(found, stacks: stacks)
         let loader = Loader(photos: found)
         loader.onLoad = { [weak self] url in if let self, self.visible.contains(where: { self.photos[$0].url == url }) { self.display() } }
         self.loader = loader
+        regroup()
+        strip.load(found, stacks: stacks)
         readStars()
         go(to: 0, askedAt: ProcessInfo.processInfo.systemUptime)
     }
@@ -255,9 +255,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Splits the list into bursts. The times of new photos are read first, in the background.
     private func regroup() {
         stacks = grouped ? Bursts.stacks(photos, times: times.compactMapValues { $0 }) : photos.indices.map { $0..<$0 + 1 }
-        let unread = grouped ? photos.filter { times[$0.key] == nil } : [], count = openCount
-        guard !unread.isEmpty, readingTimes != count else { return }
-        readingTimes = count
+        let unread = grouped ? photos.filter { times[$0.key] == nil } : [], loader = loader
+        guard !unread.isEmpty, !readingTimes else { return }
+        readingTimes = true
         DispatchQueue.global(qos: .utility).async {
             var found = [TimeInterval?](repeating: nil, count: unread.count)
             found.withUnsafeMutableBufferPointer { found in
@@ -265,8 +265,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 DispatchQueue.concurrentPerform(iterations: unread.count) { place in found[place] = autoreleasepool { Bursts.time(of: unread[place]) } }
             }
             DispatchQueue.main.async {
-                guard count == self.openCount else { return }
-                self.readingTimes = nil
+                guard loader === self.loader else { return }
+                self.readingTimes = false
                 for (photo, time) in zip(unread, found) { self.times.updateValue(time, forKey: photo.key) }
                 self.regroup()
                 self.strip.update(self.photos, stacks: self.stacks, current: self.index)
@@ -286,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         strip.update(photos, stacks: stacks, current: index)
         strip.select(index)
         display()
-        tell(grouped ? readingTimes != nil ? "Finding bursts…" : "Bursts are one step, ↑ ↓ look inside" : "Bursts are off")
+        tell(grouped ? readingTimes ? "Finding bursts…" : "Bursts are one step, ↑ ↓ look inside" : "Bursts are off")
     }
 
     private func go(to target: Int, askedAt: TimeInterval) {
@@ -455,12 +455,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// Reads the stars of photos new to the list. Stars given in the meantime win.
     private func readStars() {
-        let unread = photos.filter { stars[$0.url] == nil }, count = openCount
+        let unread = photos.filter { stars[$0.url] == nil }, loader = loader
         guard !unread.isEmpty else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             let found = Dictionary(unread.map { ($0.url, Sidecar.stars(for: $0)) }) { first, _ in first }
             DispatchQueue.main.async {
-                guard count == self.openCount else { return }
+                guard loader === self.loader else { return }
                 self.stars.merge(found) { mine, _ in mine }
                 self.strip.refreshAll()
                 self.updateState()

@@ -37,7 +37,8 @@ public enum Copier {
         let stem = source.deletingPathExtension().lastPathComponent
         var target = folder.appendingPathComponent(source.lastPathComponent)
         var number = 0
-        while fm.fileExists(atPath: target.path) {
+        // An .xmp file left there by another photo would give this RAW file the wrong stars and edits.
+        while fm.fileExists(atPath: target.path) || (Library.isRAW(source) && fm.fileExists(atPath: Sidecar.url(for: target).path)) {
             if fm.contentsEqual(atPath: source.path, andPath: target.path) { return (target, true) }
             number += 1
             target = folder.appendingPathComponent("\(stem)-\(number).\(source.pathExtension)")

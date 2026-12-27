@@ -354,6 +354,37 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains(#"crs:Exposure2012="+0.35""#))
     }
 
+    func testACaptionThatLooksLikeARatingIsNotOne() throws {
+        let caption = edited.replacingOccurrences(of: "a &amp; b", with: #"use xmp:Rating="2" > here"#).replacingOccurrences(of: #"   xmp:Rating="0"\#n"#, with: "")
+        let next = try XCTUnwrap(Sidecar.changed(caption, to: 4))
+        XCTAssertEqual(next.replacingOccurrences(of: #" xmp:Rating="4""#, with: ""), caption)
+        let tricky = edited.replacingOccurrences(of: "+0.35", with: "a > b xmp:Rating='1'")
+        XCTAssertEqual(Sidecar.changed(tricky, to: 5), tricky.replacingOccurrences(of: #"Rating="0""#, with: #"Rating="5""#))
+        let photo = try XCTUnwrap(Library.photo(at: try write("card/A.ARW", "raw")))
+        for (text, stars) in [("1e40", 5), ("nan", 0), ("-1", 0), ("", 0), ("3.0", 3)] {
+            try write("card/A.xmp", edited.replacingOccurrences(of: #"Rating="0""#, with: "Rating='\(text)'"))
+            XCTAssertEqual(Sidecar.stars(for: photo), stars, text)
+        }
+    }
+
+    func testACopyNeverPicksUpAnotherPhotosEdits() throws {
+        try write("card/A.ARW", "raw"); try write("out/A.xmp", edited)
+        let photos = try Library.scan(root.appendingPathComponent("card")), out = root.appendingPathComponent("out")
+        XCTAssertEqual(Copier.copy(photos, to: out).copied, 1)
+        XCTAssertTrue(fm.fileExists(atPath: out.appendingPathComponent("A-1.ARW").path))
+        XCTAssertEqual(Copier.copy(photos, to: out).alreadyThere, 1)
+    }
+
+    func testPinchAfterAResizeStartsFromWhatIsOnScreen() {
+        var port = Viewport()
+        port.scale = 1; port.center = CGPoint(x: 0.02, y: 0.02)
+        var onScreen = port
+        onScreen.clamp(wide, in: view)
+        let finger = CGPoint(x: 700, y: 500), before = under(finger, onScreen)
+        port.zoom(by: 1.1, at: finger, photo: wide, view: view)
+        XCTAssertEqual(under(finger, port).x, before.x, accuracy: 1e-9)
+    }
+
     func testADamagedXMPFileIsLeftAlone() throws {
         let photo = try XCTUnwrap(Library.photo(at: try write("card/A.ARW", "raw"))), file = root.appendingPathComponent("card/A.xmp")
         for text in ["not xml", String(edited.prefix(300)), "", "<other/>"] {

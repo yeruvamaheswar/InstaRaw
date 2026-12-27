@@ -43,7 +43,7 @@ A photo deleted from a camera card stays on the card, in its Trash, until you em
 
 ## Stars and Lightroom
 
-Stars are saved in a small `.xmp` file beside the RAW file, where Lightroom, Bridge and Capture One look for them. Lightroom reads it when you import the photo. For a photo already in Lightroom, choose Metadata > Read Metadata from File there.
+Stars are saved in a small `.xmp` file beside the RAW file, where Lightroom, Bridge and Capture One look for them. Lightroom reads it when you import the photo. For a photo already in Lightroom, choose Metadata > Read Metadata from File there. That also replaces its edits in the Lightroom catalog with those in the `.xmp` file, so save them first with Metadata > Save Metadata to File, before you give stars here.
 
 If the `.xmp` file is already there, only its rating changes and your edits stay as they are. Copy Keepers copies the `.xmp` file too. Moving a photo to the Trash leaves it where it was. JPEG, HEIC and DNG files keep their rating inside the photo, which InstaRaw never changes, so they cannot have stars here.
 

@@ -20,6 +20,7 @@ public struct Viewport: Equatable {
 
     /// Zooms by `factor` and keeps the part of the photo under `point` in place. Zooming all the way out fits the photo again.
     public mutating func zoom(by factor: CGFloat, at point: CGPoint, photo: CGSize, view: CGSize) {
+        clamp(photo, in: view)
         let old = shown(photo, in: view), new = min(max(old * factor, Self.fit(photo, in: view)), Self.largest)
         let from = scale == nil ? CGPoint(x: 0.5, y: 0.5) : center
         let offset = CGPoint(x: point.x - view.width / 2, y: point.y - view.height / 2)

@@ -57,6 +57,7 @@ final class PhotoView: NSView {
 
     func show(_ picture: DecodedPhoto?, of url: URL? = nil, committed: @escaping () -> Void = {}) {
         self.picture = picture
+        if url != self.url { show(check: nil, for: nil) }
         self.url = url
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -101,7 +102,7 @@ final class PhotoView: NSView {
         let pixel = window?.backingScaleFactor ?? 2, size = actual(picture)
         // Between photos of different shapes the stored point stays, and only this photo's drawing is held at its edge.
         var inside = viewport
-        if zoomed { inside.clamp(size, in: bounds.size) }
+        inside.clamp(size, in: bounds.size)
         var frame = inside.frame(size, in: bounds.size)
         if zoomed { frame.origin = CGPoint(x: (frame.minX * pixel).rounded() / pixel, y: (frame.minY * pixel).rounded() / pixel) }
         CATransaction.begin()
