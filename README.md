@@ -26,7 +26,8 @@ Needs macOS 14 or later. You can also [build it yourself](#build).
 | ⌘O, or drop a folder | Open a folder, camera card or photos |
 | ← → | Previous, next |
 | Home, End | First, last |
-| Space, Z or click | Zoom to 100%. Drag or scroll to pan |
+| Pinch | Zoom in and out around the pointer, up to 800%. Scroll with two fingers, or drag, to pan |
+| Space, Z, click, or double-tap with two fingers | Zoom to 100% and back |
 | P, X, U | Keep, reject, clear mark |
 | Delete | Move this photo to the Trash |
 | ⌘⌫ | Move all rejects to the Trash, after you confirm |

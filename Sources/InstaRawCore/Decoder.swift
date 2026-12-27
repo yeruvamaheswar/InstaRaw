@@ -8,6 +8,8 @@ public struct DecodedPhoto {
     public let contents: Any
     /// Size of the full photo in pixels, after rotation. Every quality level is drawn at this shape, so a swap never moves the photo.
     public let fullSize: CGSize
+    /// The longest side of this copy, in pixels.
+    var pixels: CGFloat { (contents as? IOSurface).map { CGFloat(max($0.width, $0.height)) } ?? 0 }
 }
 
 public enum DecodeError: LocalizedError {

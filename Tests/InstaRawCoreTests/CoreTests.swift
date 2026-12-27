@@ -267,4 +267,40 @@ final class CoreTests: XCTestCase {
             print(photo.name, raw.full.fullSize, String(format: "ms: preview %.1f raw %.0f", a.timeIntervalSince(start) * 1000, b.timeIntervalSince(a) * 1000))
         }
     }
+
+    // MARK: Zoom
+
+    private let view = CGSize(width: 1000, height: 800), wide = CGSize(width: 3000, height: 2000)
+
+    /// The part of the photo under a point of the view, 0 to 1.
+    private func under(_ point: CGPoint, _ port: Viewport) -> CGPoint {
+        let frame = port.frame(wide, in: view)
+        return CGPoint(x: (point.x - frame.minX) / frame.width, y: (point.y - frame.minY) / frame.height)
+    }
+
+    func testPinchKeepsThePointUnderTheFingers() {
+        var port = Viewport()
+        port.zoom(by: 4, at: CGPoint(x: 500, y: 400), photo: wide, view: view)
+        let finger = CGPoint(x: 620, y: 330), before = under(finger, port)
+        for _ in 0..<20 { port.zoom(by: 1.05, at: finger, photo: wide, view: view) }
+        for _ in 0..<10 { port.zoom(by: 0.97, at: finger, photo: wide, view: view) }
+        XCTAssertEqual(under(finger, port).x, before.x, accuracy: 1e-9)
+        XCTAssertEqual(under(finger, port).y, before.y, accuracy: 1e-9)
+    }
+
+    func testPinchStopsAtTheWholePhotoAndAtTheLargestScale() {
+        var port = Viewport()
+        port.zoom(by: 0.5, at: .zero, photo: wide, view: view)
+        XCTAssertNil(port.scale)
+        for _ in 0..<50 { port.zoom(by: 2, at: .zero, photo: wide, view: view) }
+        XCTAssertEqual(port.scale, 8)
+        XCTAssertEqual(port.frame(wide, in: view).minX, 0, accuracy: 1e-6)
+        port.zoom(by: 0.001, at: CGPoint(x: 900, y: 10), photo: wide, view: view)
+        XCTAssertNil(port.scale)
+        XCTAssertEqual(port.frame(wide, in: view), Viewport().frame(wide, in: view))
+        // A small photo is not enlarged to fit, but a pinch can enlarge it.
+        let small = CGSize(width: 100, height: 50)
+        port.zoom(by: 1.5, at: .zero, photo: small, view: view)
+        XCTAssertEqual(port.scale, 1.5)
+    }
 }

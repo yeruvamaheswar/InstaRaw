@@ -40,10 +40,14 @@ public final class Loader {
 
     public func error(_ index: Int) -> Error? { errors[photos[index].url] }
 
-    /// The best picture in memory for a photo. The screen copy looks better than `full` when the photo is fitted to the window.
-    public func best(_ index: Int, zoomed: Bool = false) -> (picture: DecodedPhoto, quality: Quality)? {
-        for quality in zoomed ? [Quality.full, .preview] : [.screen, .preview] {
-            if let picture = pictures[Slot(url: photos[index].url, quality: quality)] { return (picture, quality) }
+    /// The best picture in memory for a photo drawn at `scale`, where 1 is 100% and nil fits the window.
+    /// The screen copy looks better than `full` until the photo is drawn with more pixels than the copy has.
+    public func best(_ index: Int, scale: CGFloat? = nil) -> (picture: DecodedPhoto, quality: Quality)? {
+        let url = photos[index].url
+        let screen = pictures[Slot(url: url, quality: .screen)]
+        let needsFull = scale.map { $0 * max(screen?.fullSize.width ?? 0, screen?.fullSize.height ?? 0) > (screen?.pixels ?? 0) } ?? false
+        for quality in needsFull ? [Quality.full, .preview] : [.screen, .preview] {
+            if let picture = pictures[Slot(url: url, quality: quality)] { return (picture, quality) }
         }
         return nil
     }

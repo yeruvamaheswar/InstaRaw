@@ -218,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self.strip.select(self.index)
         }
         // Leave the last photo up for a moment instead of flashing black, but never long enough to mark the wrong one.
-        if loader.best(index, zoomed: photoView.zoomed) == nil {
+        if loader.best(index, scale: photoView.viewport.scale) == nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { if self.current?.url == url, self.shown != url { self.photoView.show(nil) } }
         }
     }
@@ -227,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let loader, let photo = current else { return }
         let error = loader.error(index)
         nameLabel.stringValue = "\(photo.name)    \(index + 1) of \(photos.count)"
-        if let best = loader.best(index, zoomed: photoView.zoomed) {
+        if let best = loader.best(index, scale: photoView.viewport.scale) {
             say(nil)
             let asked = askedAt
             askedAt = nil
@@ -253,10 +253,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         var parts: [String] = []
         if let copying { parts.append(copying) }
         if let notice { parts.append(notice) }
-        if let best = loader.best(index, zoomed: photoView.zoomed) {
-            let kind = photos[index].url.pathExtension.uppercased()
+        if let best = loader.best(index, scale: photoView.viewport.scale) {
+            let kind = photos[index].url.pathExtension.uppercased(), percent = "\(Int((photoView.shownScale * 100).rounded()))%"
             if loader.error(index) != nil { parts.append("Preview only, \(kind) cannot be read") }
-            else if photoView.zoomed { parts.append(best.quality == .full ? "100%" : "Loading 100%…") }
+            else if photoView.zoomed { parts.append(best.quality == .preview ? "Loading \(percent)…" : percent) }
             else if Library.isRAW(photos[index].url) { parts.append(best.quality == .preview ? "Preview" : "RAW") }
             else { parts.append(kind) }
         }

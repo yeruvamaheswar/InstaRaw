@@ -1,15 +1,14 @@
 import AppKit
 import InstaRawCore
 
-/// Draws one photo: fitted to the window, or at 100% with panning.
+/// Draws one photo: fitted to the window, or zoomed with panning.
 final class PhotoView: NSView {
     var onKey: (NSEvent) -> Bool = { _ in false }
     var onZoom: () -> Void = {}
     var onDrop: ([URL]) -> Void = { _ in }
-    private(set) var zoomed = false
+    var viewport = Viewport() { didSet { if viewport != oldValue { place() } } }
+    var zoomed: Bool { viewport.scale != nil }
     private(set) var picture: DecodedPhoto?
-    /// The point of the photo at the middle of the view, 0 to 1. It stays put between photos, to compare focus.
-    private var center = CGPoint(x: 0.5, y: 0.5)
     private var dragged = false
     private let photoLayer = CALayer()
 
@@ -40,47 +39,63 @@ final class PhotoView: NSView {
         CATransaction.commit()
     }
 
+    /// The photo's size in points at 100%.
+    private func actual(_ picture: DecodedPhoto) -> CGSize {
+        let pixel = window?.backingScaleFactor ?? 2
+        return CGSize(width: picture.fullSize.width / pixel, height: picture.fullSize.height / pixel)
+    }
+
+    /// The scale on screen. 1 is 100%.
+    var shownScale: CGFloat { picture.map { viewport.shown(actual($0), in: bounds.size) } ?? 1 }
+
+    /// Between the whole photo and 100%.
     func toggleZoom(at point: CGPoint? = nil) {
         guard picture != nil else { return }
+        var next = viewport
         if !zoomed, let point, photoLayer.frame.contains(point) {
-            center = CGPoint(x: (point.x - photoLayer.frame.minX) / photoLayer.frame.width, y: (point.y - photoLayer.frame.minY) / photoLayer.frame.height)
+            next.center = CGPoint(x: (point.x - photoLayer.frame.minX) / photoLayer.frame.width, y: (point.y - photoLayer.frame.minY) / photoLayer.frame.height)
         }
-        zoomed.toggle()
-        place()
+        next.scale = zoomed ? nil : 1
+        viewport = next
         onZoom()
     }
 
     private func place() {
         guard let picture, bounds.width > 0, bounds.height > 0 else { return }
+        let pixel = window?.backingScaleFactor ?? 2, size = actual(picture)
+        // Between photos of different shapes the stored point stays, and only this photo's drawing is held at its edge.
+        var inside = viewport
+        if zoomed { inside.clamp(size, in: bounds.size) }
+        var frame = inside.frame(size, in: bounds.size)
+        if zoomed { frame.origin = CGPoint(x: (frame.minX * pixel).rounded() / pixel, y: (frame.minY * pixel).rounded() / pixel) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        let pixel = window?.backingScaleFactor ?? 2
-        let actual = CGSize(width: picture.fullSize.width / pixel, height: picture.fullSize.height / pixel)
-        guard zoomed else {
-            let scale = min(bounds.width / actual.width, bounds.height / actual.height, 1)
-            let size = CGSize(width: actual.width * scale, height: actual.height * scale)
-            photoLayer.frame = CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-            return
-        }
-        center.x = clamp(center.x, view: bounds.width, photo: actual.width)
-        center.y = clamp(center.y, view: bounds.height, photo: actual.height)
-        let x = bounds.midX - center.x * actual.width, y = bounds.midY - center.y * actual.height
-        photoLayer.frame = CGRect(x: (x * pixel).rounded() / pixel, y: (y * pixel).rounded() / pixel, width: actual.width, height: actual.height)
-    }
-
-    /// Stops panning at the photo's edge. A side smaller than the view stays centered.
-    private func clamp(_ value: CGFloat, view: CGFloat, photo: CGFloat) -> CGFloat {
-        let half = view / photo / 2
-        return half >= 0.5 ? 0.5 : min(max(value, half), 1 - half)
+        photoLayer.frame = frame
+        CATransaction.commit()
     }
 
     private func pan(x: CGFloat, y: CGFloat) {
-        guard zoomed else { return }
-        center.x -= x / photoLayer.frame.width
-        center.y -= y / photoLayer.frame.height
-        place()
+        guard zoomed, let picture else { return }
+        var next = viewport
+        next.clamp(actual(picture), in: bounds.size)
+        next.center.x -= x / photoLayer.frame.width
+        next.center.y -= y / photoLayer.frame.height
+        next.clamp(actual(picture), in: bounds.size)
+        viewport = next
     }
+
+    /// A pinch on the trackpad.
+    override func magnify(with event: NSEvent) {
+        guard let picture, bounds.width > 0, bounds.height > 0 else { return }
+        var next = viewport
+        next.zoom(by: max(0.1, 1 + event.magnification), at: convert(event.locationInWindow, from: nil), photo: actual(picture), view: bounds.size)
+        guard next != viewport else { return }
+        viewport = next
+        onZoom()
+    }
+
+    /// A double tap with two fingers.
+    override func smartMagnify(with event: NSEvent) { toggleZoom(at: convert(event.locationInWindow, from: nil)) }
 
     override func scrollWheel(with event: NSEvent) { pan(x: event.scrollingDeltaX, y: -event.scrollingDeltaY) }
     override func mouseDown(with event: NSEvent) { dragged = false; window?.makeFirstResponder(self) }
