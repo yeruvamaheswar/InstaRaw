@@ -7,7 +7,7 @@ private let log = Logger(subsystem: "io.github.yeruvamaheswar.instaraw", categor
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private var window: NSWindow!
-    private let photoView = PhotoView()
+    private let area = PaneArea()
     private let strip = Strip()
     private let nameLabel = NSTextField(labelWithString: "")
     private let stateLabel = NSTextField(labelWithString: "")
@@ -15,6 +15,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private var photos: [Photo] = []
     private var index = 0
+    /// The list as single photos, or with each burst as one step.
+    private var stacks: [Range<Int>] = []
+    private var times: [String: TimeInterval?] = [:]
+    /// The open list whose times are being read now.
+    private var readingTimes: Int?
+    private var grouped = UserDefaults.standard.bool(forKey: "groupBursts")
     private var step = 1
     private var loader: Loader?
     private var marks: Marks?
@@ -23,8 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var openCount = 0
     private var copying: String?
     private var quitting = false
-    /// The photo on screen. It trails the current photo until the first picture is decoded.
-    private var shown: URL?
+    /// How many photos are side by side, and the first of them.
+    private var side = 1, start = 0
+    private var check: Check?
+    private let checkQueue = DispatchQueue(label: "check", qos: .userInitiated)
     /// Which files belong in the list, so a photo put back from the Trash returns to it.
     private var belongs: (URL) -> Bool = { _ in false }
     private var withSubfolders = false
@@ -60,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidFinishLaunching(_ notification: Notification) {
         if photos.isEmpty && openCount == 0 { say(Self.welcome) }
         window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(photoView)
+        window.makeFirstResponder(area.panes[0])
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -181,11 +189,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         loader = nil
         photos = []
         stars = [:]
+        times = [:]
+        stacks = []
         index = 0
-        shown = nil
+        side = 1
+        slide()
         step = 1
-        strip.load([])
-        photoView.show(nil)
+        strip.load([], stacks: [])
+        area.panes.forEach { $0.show(nil) }
         nameLabel.stringValue = ""
         stateLabel.stringValue = ""
     }
@@ -196,9 +207,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard !found.isEmpty else { return say("No photos in \(title).") }
         say(nil)
         photos = found
-        strip.load(found)
+        regroup()
+        strip.load(found, stacks: stacks)
         let loader = Loader(photos: found)
-        loader.onLoad = { [weak self] url in if let self, self.current?.url == url { self.display() } }
+        loader.onLoad = { [weak self] url in if let self, self.visible.contains(where: { self.photos[$0].url == url }) { self.display() } }
         self.loader = loader
         readStars()
         go(to: 0, askedAt: ProcessInfo.processInfo.systemUptime)
@@ -206,51 +218,164 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: Move and display
 
+    private var visible: Range<Int> { start..<min(start + side, photos.count) }
+    private var photoView: PhotoView { area.panes[index - start] }
+
+    /// Keeps the current photo among those on screen. The others move only when they must.
+    private func slide() {
+        start = max(0, min(min(max(start, index - side + 1), index), photos.count - side))
+        area.count = max(1, visible.count)
+    }
+
+    /// Side by side with the photos that follow: 2, 3, 4, then alone again.
+    private func compare(_ count: Int) {
+        guard !photos.isEmpty else { return }
+        side = count > min(PaneArea.most, photos.count) ? 1 : count
+        start = index
+        slide()
+        if side == 1 { window.makeFirstResponder(area.panes[0]) }
+        go(to: index, askedAt: ProcessInfo.processInfo.systemUptime)
+    }
+
     private var current: Photo? { photos.indices.contains(index) ? photos[index] : nil }
+
+    /// The photos to prepare next, when they are not simply the nearest ones.
+    private var nearest: [Int]? {
+        if side > 1 { return Array(visible) + [step > 0 ? visible.upperBound : start - 1] }
+        guard grouped, let here = stacks.firstIndex(where: { $0.contains(index) }) else { return nil }
+        return [here + step, here + 2 * step, here - step].filter(stacks.indices.contains).map { stacks[$0].lowerBound } + [index + 1]
+    }
+
+    /// Left and right. A burst is one step, except side by side.
+    private func move(_ direction: Int, askedAt: TimeInterval) {
+        guard grouped, side == 1, let here = stacks.firstIndex(where: { $0.contains(index) }) else { return go(to: index + direction, askedAt: askedAt) }
+        if stacks.indices.contains(here + direction) { go(to: stacks[here + direction].lowerBound, askedAt: askedAt) }
+    }
+
+    /// Splits the list into bursts. The times of new photos are read first, in the background.
+    private func regroup() {
+        stacks = grouped ? Bursts.stacks(photos, times: times.compactMapValues { $0 }) : photos.indices.map { $0..<$0 + 1 }
+        let unread = grouped ? photos.filter { times[$0.key] == nil } : [], count = openCount
+        guard !unread.isEmpty, readingTimes != count else { return }
+        readingTimes = count
+        DispatchQueue.global(qos: .utility).async {
+            var found = [TimeInterval?](repeating: nil, count: unread.count)
+            found.withUnsafeMutableBufferPointer { found in
+                let found = found
+                DispatchQueue.concurrentPerform(iterations: unread.count) { place in found[place] = autoreleasepool { Bursts.time(of: unread[place]) } }
+            }
+            DispatchQueue.main.async {
+                guard count == self.openCount else { return }
+                self.readingTimes = nil
+                for (photo, time) in zip(unread, found) { self.times.updateValue(time, forKey: photo.key) }
+                self.regroup()
+                self.strip.update(self.photos, stacks: self.stacks, current: self.index)
+                self.strip.select(self.index)
+                self.display()
+                let bursts = self.stacks.filter { $0.count > 1 }.count
+                log.notice("found \(bursts) bursts")
+                if self.grouped { self.tell(bursts == 0 ? "No bursts here" : "Bursts are one step, ↑ ↓ look inside") }
+            }
+        }
+    }
+
+    private func toggleBursts() {
+        grouped.toggle()
+        UserDefaults.standard.set(grouped, forKey: "groupBursts")
+        regroup()
+        strip.update(photos, stacks: stacks, current: index)
+        strip.select(index)
+        display()
+        tell(grouped ? readingTimes != nil ? "Finding bursts…" : "Bursts are one step, ↑ ↓ look inside" : "Bursts are off")
+    }
 
     private func go(to target: Int, askedAt: TimeInterval) {
         guard photos.indices.contains(target), let loader else { return }
         let url = photos[target].url
         if target != index { step = target > index ? 1 : -1 }
         index = target
+        slide()
         self.askedAt = askedAt
         if let screen = window.screen { loader.screenPixels = max(screen.frame.width, screen.frame.height) * screen.backingScaleFactor }
         display()
         // The photo reaches the screen first. Preloading and the thumbnails follow, and are skipped if another move came in.
         DispatchQueue.main.async {
             guard self.loader === loader, self.current?.url == url else { return }
-            loader.focus(self.index, step: self.step)
+            loader.focus(self.index, step: self.step, full: self.nearest)
             self.strip.select(self.index)
         }
         // Leave the last photo up for a moment instead of flashing black, but never long enough to mark the wrong one.
-        if loader.best(index, scale: photoView.viewport.scale) == nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { if self.current?.url == url, self.shown != url { self.photoView.show(nil) } }
+        if visible.contains(where: { loader.best($0) == nil }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                guard self.current?.url == url else { return }
+                for (place, pane) in zip(self.visible, self.area.panes) where pane.url != self.photos[place].url { pane.show(nil) }
+            }
         }
     }
 
     private func display() {
-        guard let loader, let photo = current else { return }
-        let error = loader.error(index)
-        nameLabel.stringValue = "\(photo.name)    \(index + 1) of \(photos.count)"
-        if let best = loader.best(index, scale: photoView.viewport.scale) {
-            say(nil)
-            let asked = askedAt
-            askedAt = nil
-            shown = photo.url
-            photoView.show(best.picture) {
+        guard current != nil else { return }
+        let burst = stacks.first { $0.contains(index) && $0.count > 1 }.map { "    Burst \(index - $0.lowerBound + 1) of \($0.count)" }
+        nameLabel.stringValue = "\(photos[index].name)    \(index + 1) of \(photos.count)\(burst ?? "")"
+        for (place, pane) in zip(visible, area.panes) { display(place, in: pane) }
+        updateState()
+    }
+
+    private func display(_ place: Int, in pane: PhotoView) {
+        guard let loader else { return }
+        let photo = photos[place], error = loader.error(place), isCurrent = place == index
+        if let best = loader.best(place, scale: pane.viewport.scale) {
+            if isCurrent { say(nil) }
+            let asked = isCurrent ? askedAt : nil
+            if isCurrent { askedAt = nil }
+            pane.show(best.picture, of: photo.url) {
                 guard let asked else { return }
                 let ms = (ProcessInfo.processInfo.systemUptime - asked) * 1000
                 log.notice("shown \(photo.name, privacy: .public) as \(best.quality.rawValue) in \(ms, format: .fixed(precision: 1), privacy: .public) ms")
             }
         } else if let error {
-            askedAt = nil
-            shown = photo.url
-            photoView.show(nil)
-            say(error.localizedDescription)
+            if isCurrent { askedAt = nil }
+            pane.show(nil, of: photo.url)
+            // Side by side, the photo's own caption says it.
+            say(side == 1 ? error.localizedDescription : nil)
             log.error("cannot read \(photo.name, privacy: .public)")
         }
-        photoView.setAccessibilityLabel(photo.name)
-        updateState()
+        pane.setAccessibilityLabel(photo.name)
+        drawCheck(place, in: pane)
+    }
+
+    /// Checks the full picture. Until it is ready there is nothing over the photo.
+    private func drawCheck(_ place: Int, in pane: PhotoView) {
+        guard let loader, let check, let best = loader.best(place, scale: .infinity), best.quality == .full else {
+            if pane.checked != nil { pane.show(check: nil, for: nil) }
+            return
+        }
+        let id = "\(check) \(photos[place].url.path) \(photos[place].key)", pixels = loader.screenPixels
+        guard pane.checked != id else { return }
+        pane.show(check: nil, for: id)
+        checkQueue.async {
+            let layer = autoreleasepool { check.layer(for: best.picture, maxPixels: pixels) }
+            DispatchQueue.main.async { if pane.checked == id { pane.show(check: layer, for: id) } }
+        }
+    }
+
+    private func toggle(_ wanted: Check) {
+        check = check == wanted ? nil : wanted
+        display()
+    }
+
+    private var shown: URL? { photoView.url }
+
+    /// The mark and stars of a photo, as text.
+    private func verdict(_ photo: Photo) -> [String] {
+        var parts: [String] = []
+        switch marks?[photo] {
+        case .keep: parts.append("✓ Keep")
+        case .reject: parts.append("✕ Reject")
+        case nil: break
+        }
+        if let count = stars[photo.url], count > 0 { parts.append(String(repeating: "★", count: count)) }
+        return parts
     }
 
     private func updateState() {
@@ -265,20 +390,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             else if Library.isRAW(photos[index].url) { parts.append(best.quality == .preview ? "Preview" : "RAW") }
             else { parts.append(kind) }
         }
-        switch marks?[photos[index]] {
-        case .keep: parts.append("✓ Keep")
-        case .reject: parts.append("✕ Reject")
+        switch check {
+        case .focus: parts.append("Green is sharp")
+        case .exposure: parts.append("Red is blown out, blue is black")
         case nil: break
         }
-        if let count = stars[photos[index].url], count > 0 { parts.append(String(repeating: "★", count: count)) }
+        parts += verdict(photos[index])
+        for (place, pane) in zip(visible, area.panes) {
+            let problem = loader.error(place) != nil && loader.best(place) == nil ? ["cannot be read"] : []
+            pane.label(side == 1 ? nil : ([photos[place].name] + problem + verdict(photos[place])).joined(separator: "    "), isCurrent: place == index)
+        }
         stateLabel.stringValue = parts.joined(separator: "    ")
     }
 
     private func key(_ event: NSEvent) -> Bool {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         switch event.specialKey {
-        case .rightArrow?, .downArrow?: go(to: index + 1, askedAt: event.timestamp); return true
-        case .leftArrow?, .upArrow?: go(to: index - 1, askedAt: event.timestamp); return true
+        case .rightArrow?: move(1, askedAt: event.timestamp); return true
+        case .leftArrow?: move(-1, askedAt: event.timestamp); return true
+        case .downArrow?: go(to: index + 1, askedAt: event.timestamp); return true
+        case .upArrow?: go(to: index - 1, askedAt: event.timestamp); return true
         case .home?: go(to: 0, askedAt: event.timestamp); return true
         case .end?: go(to: photos.count - 1, askedAt: event.timestamp); return true
         default: break
@@ -293,6 +424,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case "p": mark(.keep)
         case "x": mark(.reject)
         case "u": mark(nil)
+        case "b": if !event.isARepeat, !photos.isEmpty { toggleBursts() }
+        case "f": if !event.isARepeat { toggle(.focus) }
+        case "e": if !event.isARepeat { toggle(.exposure) }
+        case "c": if !event.isARepeat { compare(side + 1) }
+        case "\u{1b}" where side > 1: compare(1)
         case let digit? where ("0"..."5").contains(digit): rate(Int(digit)!)
         default: return false
         }
@@ -456,11 +592,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         photos = next
         loader?.photos = next
         readStars()
+        regroup()
         index = current.flatMap { photo in next.firstIndex { $0.url == photo.url } } ?? 0
-        DispatchQueue.main.async { self.strip.update(self.photos, current: self.index) }
+        slide()
+        DispatchQueue.main.async { self.strip.update(self.photos, stacks: self.stacks, current: self.index) }
         guard !next.isEmpty else {
-            shown = nil
-            photoView.show(nil)
+            area.panes.forEach { $0.show(nil); $0.label(nil, isCurrent: false) }
             nameLabel.stringValue = ""
             stateLabel.stringValue = ""
             return say("No photos left here. ⌘Z brings the last ones back.")
@@ -504,11 +641,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("viewer")
-        photoView.onKey = { [weak self] in self?.key($0) ?? false }
-        photoView.onDrop = { [weak self] in self?.open($0) }
-        photoView.onZoom = { [weak self] in
-            guard let self, self.loader != nil else { return }
-            self.display()
+        for (number, pane) in area.panes.enumerated() {
+            pane.onKey = { [weak self] in self?.key($0) ?? false }
+            pane.onDrop = { [weak self] in self?.open($0) }
+            // All photos zoom and pan together, also those not on screen yet.
+            pane.onPan = { [weak self, unowned pane] in self?.area.panes.forEach { $0.viewport = pane.viewport } }
+            pane.onZoom = { [weak self, unowned pane] in
+                pane.onPan()
+                guard let self, self.loader != nil else { return }
+                self.display()
+            }
+            pane.onPress = { [weak self] in
+                guard let self, self.side > 1, self.visible.contains(self.start + number), self.start + number != self.index else { return false }
+                self.go(to: self.start + number, askedAt: ProcessInfo.processInfo.systemUptime)
+                return true
+            }
         }
         strip.onSelect = { [weak self] in self?.go(to: $0, askedAt: ProcessInfo.processInfo.systemUptime) }
         message.alignment = .center
@@ -516,19 +663,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         message.textColor = .secondaryLabelColor
         stateLabel.alignment = .right
         let content = window.contentView!
-        for view in [photoView, message, nameLabel, stateLabel, strip] as [NSView] {
+        for view in [area, message, nameLabel, stateLabel, strip] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         NSLayoutConstraint.activate([
-            photoView.topAnchor.constraint(equalTo: content.topAnchor),
-            photoView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            photoView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            photoView.bottomAnchor.constraint(equalTo: nameLabel.topAnchor, constant: -8),
-            message.centerXAnchor.constraint(equalTo: photoView.centerXAnchor),
-            message.centerYAnchor.constraint(equalTo: photoView.centerYAnchor),
-            message.widthAnchor.constraint(lessThanOrEqualTo: photoView.widthAnchor, constant: -40),
+            area.topAnchor.constraint(equalTo: content.topAnchor),
+            area.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            area.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            area.bottomAnchor.constraint(equalTo: nameLabel.topAnchor, constant: -8),
+            message.centerXAnchor.constraint(equalTo: area.centerXAnchor),
+            message.centerYAnchor.constraint(equalTo: area.centerYAnchor),
+            message.widthAnchor.constraint(lessThanOrEqualTo: area.widthAnchor, constant: -40),
             nameLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
             nameLabel.bottomAnchor.constraint(equalTo: strip.topAnchor, constant: -6),
             stateLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
@@ -584,6 +731,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if NSApp.modalWindow != nil { return false }
+        if item.action == #selector(menuBursts) { item.state = grouped ? .on : .off }
+        if item.action == #selector(menuFocus) { item.state = check == .focus ? .on : .off }
+        if item.action == #selector(menuExposure) { item.state = check == .exposure ? .on : .off }
         switch item.action {
         case #selector(becomeDefault): return !changingDefault && !DefaultApp.offered(for: photos.map(\.url)).isEmpty
         case #selector(stopBeingDefault): return !changingDefault && !DefaultApp.taken.isEmpty
@@ -591,7 +741,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(trashRejects): return copying == nil && !rejects.isEmpty
         case #selector(trashCurrent): return copying == nil && !photos.isEmpty
         case #selector(undoTrash): return copying == nil && trashing == 0 && !trashed.isEmpty
-        case #selector(menuKeep), #selector(menuReject), #selector(menuClear), #selector(menuZoom): return !photos.isEmpty
+        case #selector(menuKeep), #selector(menuReject), #selector(menuClear), #selector(menuZoom), #selector(menuFocus), #selector(menuExposure), #selector(menuBursts): return !photos.isEmpty
+        case #selector(menuCompare): return photos.count > 1
+        case #selector(menuAlone): return side > 1
         case #selector(menuRate): return current.map(Sidecar.canRate) ?? false
         default: return true
         }
@@ -601,6 +753,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func menuReject() { mark(.reject) }
     @objc private func menuClear() { mark(nil) }
     @objc private func menuRate(_ item: NSMenuItem) { rate(item.tag) }
+    @objc private func menuBursts() { toggleBursts() }
+    @objc private func menuFocus() { toggle(.focus) }
+    @objc private func menuExposure() { toggle(.exposure) }
+    @objc private func menuCompare() { compare(side + 1) }
+    @objc private func menuAlone() { compare(1) }
     @objc private func menuZoom() { photoView.toggleZoom() }
 
     private func buildMenu() {
@@ -643,7 +800,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item.tag = count
             return item
         })
-        menu("View", [full])
+        menu("View", [
+            NSMenuItem(title: "Group Bursts (B)", action: #selector(menuBursts), keyEquivalent: ""),
+            NSMenuItem(title: "Compare Side by Side (C)", action: #selector(menuCompare), keyEquivalent: ""),
+            NSMenuItem(title: "Stop Comparing (Esc)", action: #selector(menuAlone), keyEquivalent: ""),
+            NSMenuItem.separator(),
+            NSMenuItem(title: "Show What Is Sharp (F)", action: #selector(menuFocus), keyEquivalent: ""),
+            NSMenuItem(title: "Show Blown Out and Black (E)", action: #selector(menuExposure), keyEquivalent: ""),
+            NSMenuItem.separator(),
+            full,
+        ])
         NSApp.mainMenu = bar
     }
 }

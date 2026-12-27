@@ -52,7 +52,8 @@ public final class Loader {
         return nil
     }
 
-    public func focus(_ index: Int, step: Int) {
+    /// Prepares the photos around `index`. `full` lists the photos to render completely, when they are not simply the nearest ones.
+    public func focus(_ index: Int, step: Int, full: [Int]? = nil) {
         guard photos.indices.contains(index) else { return }
         focusCount += 1
         let count = focusCount
@@ -60,9 +61,11 @@ public final class Loader {
             offsets.map { index + $0 }.filter(photos.indices.contains).map { Slot(url: photos[$0].url, quality: quality) }
         }
         let url = photos[index].url
-        let previews = slots([0] + (1...12).map { $0 * step } + (1...8).map { -$0 * step }, .preview)
+        let rendered = [0] + (full?.map { $0 - index }.filter { $0 != 0 } ?? [step, 2 * step, -step])
+        let near = [0] + (1...12).map { $0 * step } + (1...8).map { -$0 * step }
+        let previews = slots(near + rendered.filter { !near.contains($0) }, .preview)
         // One render gives both RAW sizes. It runs under the `full` slot.
-        let raws = slots([0, step, 2 * step, -step], .full)
+        let raws = slots(rendered, .full)
         let wanted = previews + raws
         let keep = Set(wanted + raws.map { Slot(url: $0.url, quality: .screen) })
 

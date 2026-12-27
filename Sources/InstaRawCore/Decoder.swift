@@ -166,7 +166,7 @@ public enum Decoder {
         return surface
     }
 
-    private static func render(_ image: CIImage, name: String) throws -> IOSurface {
+    static func render(_ image: CIImage, name: String) throws -> IOSurface {
         let area = image.extent.integral
         guard let surface = makeSurface(width: Int(area.width), height: Int(area.height), space: displayP3) else { throw DecodeError.unreadable(name) }
         let target = CIRenderDestination(ioSurface: surface)

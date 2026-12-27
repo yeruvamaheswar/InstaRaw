@@ -28,6 +28,10 @@ Needs macOS 14 or later. You can also [build it yourself](#build).
 | Home, End | First, last |
 | Pinch | Zoom in and out around the pointer, up to 800%. Scroll with two fingers, or drag, to pan |
 | Space, Z, click, or double-tap with two fingers | Zoom to 100% and back |
+| C | Compare side by side: 2, 3, then 4 photos. They zoom and pan together. ← → or a click picks one, Esc ends it |
+| B | Group bursts: shots taken within a second of each other become one thumbnail and one step. ↑ ↓ look inside. Marks, stars and Delete still act on one photo |
+| F | Show what is sharp, in green |
+| E | Show what is blown out, in red, and what is black, in blue |
 | P, X, U | Keep, reject, clear mark |
 | 1 to 5, 0 | Give a RAW file stars, or clear them |
 | Delete | Move this photo to the Trash |

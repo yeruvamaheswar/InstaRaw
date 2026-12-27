@@ -8,6 +8,8 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
     var starsFor: (Photo) -> Int = { _ in 0 }
     private let list = QuietCollectionView()
     private var photos: [Photo] = []
+    /// One thumbnail each: a burst or a single photo.
+    private var stacks: [Range<Int>] = []
     private var current = 0
     private let cache = NSCache<NSString, AnyObject>()
     private let queue = OperationQueue()
@@ -35,17 +37,19 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
     }
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func load(_ photos: [Photo]) {
+    func load(_ photos: [Photo], stacks: [Range<Int>]) {
         queue.cancelAllOperations()
         cache.removeAllObjects()
         self.photos = photos
+        self.stacks = stacks
         current = 0
         list.reloadData()
     }
 
     /// The same folder with photos removed or put back. Thumbnails already made are kept.
-    func update(_ photos: [Photo], current: Int) {
+    func update(_ photos: [Photo], stacks: [Range<Int>], current: Int) {
         self.photos = photos
+        self.stacks = stacks
         self.current = current
         list.reloadData()
     }
@@ -55,27 +59,43 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         current = index
         refresh(old)
         refresh(index)
-        list.scrollToItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .centeredHorizontally)
+        guard let item = item(of: index) else { return }
+        list.scrollToItems(at: [IndexPath(item: item, section: 0)], scrollPosition: .centeredHorizontally)
     }
+
+    private func item(of index: Int) -> Int? { stacks.firstIndex { $0.contains(index) } }
 
     func refresh(_ index: Int) {
-        guard photos.indices.contains(index), let cell = list.item(at: IndexPath(item: index, section: 0)) as? Cell else { return }
-        cell.style(current: index == current, mark: markFor(photos[index]), stars: starsFor(photos[index]))
+        guard let item = item(of: index), let cell = list.item(at: IndexPath(item: item, section: 0)) as? Cell else { return }
+        fill(cell, item)
     }
 
-    func refreshAll() { list.indexPathsForVisibleItems().forEach { refresh($0.item) } }
+    func refreshAll() {
+        for path in list.indexPathsForVisibleItems() { if let cell = list.item(at: path) as? Cell { fill(cell, path.item) } }
+    }
 
-    func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { photos.count }
+    func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { stacks.count }
 
     func collectionView(_ view: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
         let cell = view.makeItem(withIdentifier: Cell.id, for: path) as! Cell
+        fill(cell, path.item)
+        return cell
+    }
+
+    /// A burst shows the photo you are on, or its first one. It counts as kept when one of its photos is, and as rejected when all are.
+    private func fill(_ cell: Cell, _ item: Int) {
+        guard stacks.indices.contains(item) else { return }
+        let stack = stacks[item], isCurrent = stack.contains(current), marks = stack.map { markFor(photos[$0]) }
+        let mark: Mark? = marks.contains(.keep) ? .keep : marks.allSatisfy { $0 == .reject } ? .reject : nil
+        cell.style(current: isCurrent, mark: mark, stars: stack.map { starsFor(photos[$0]) }.max() ?? 0, count: stack.count)
         // The key has the file's date, so another card at the same path never shows old thumbnails.
-        let photo = photos[path.item], key = photo.key as NSString
+        let photo = photos[isCurrent ? current : stack.lowerBound], key = photo.key as NSString
+        guard cell.photo != photo else { return }
+        cell.operation?.cancel()
         cell.photo = photo
-        cell.style(current: path.item == current, mark: markFor(photo), stars: starsFor(photo))
         cell.picture.contents = cache.object(forKey: key)
-        cell.view.setAccessibilityLabel(photo.name)
-        guard cell.picture.contents == nil else { return cell }
+        cell.view.setAccessibilityLabel(stack.count > 1 ? "\(photo.name), burst of \(stack.count)" : photo.name)
+        guard cell.picture.contents == nil else { return }
         let operation = BlockOperation()
         operation.addExecutionBlock { [weak self, weak cell, weak operation] in
             guard operation?.isCancelled == false, let image = autoreleasepool(invoking: { Decoder.preview(photo.url, maxPixels: 200)?.contents as AnyObject? }) else { return }
@@ -84,7 +104,6 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         }
         cell.operation = operation
         queue.addOperation(operation)
-        return cell
     }
 
     func collectionView(_ view: NSCollectionView, didEndDisplaying item: NSCollectionViewItem, forRepresentedObjectAt path: IndexPath) {
@@ -92,9 +111,9 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     func collectionView(_ view: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) {
-        guard let path = paths.first else { return }
+        guard let path = paths.first, stacks.indices.contains(path.item) else { return }
         view.deselectItems(at: paths)
-        onSelect(path.item)
+        onSelect(stacks[path.item].lowerBound)
     }
 }
 
@@ -110,6 +129,7 @@ private final class Cell: NSCollectionViewItem {
     let picture = CALayer()
     private let badge = NSTextField(labelWithString: "")
     private let rating = NSTextField(labelWithString: "")
+    private let counter = NSTextField(labelWithString: "")
 
     override func loadView() {
         view = NSView(frame: NSRect(x: 0, y: 0, width: 96, height: 64))
@@ -125,7 +145,11 @@ private final class Cell: NSCollectionViewItem {
         rating.frame = NSRect(x: 3, y: 1, width: 90, height: 15)
         rating.font = .boldSystemFont(ofSize: 11)
         rating.textColor = .systemYellow
-        for label in [badge, rating] {
+        counter.frame = NSRect(x: 60, y: 45, width: 33, height: 16)
+        counter.font = .boldSystemFont(ofSize: 11)
+        counter.textColor = .white
+        counter.alignment = .right
+        for label in [badge, rating, counter] {
             label.shadow = { let s = NSShadow(); s.shadowColor = .black; s.shadowBlurRadius = 3; return s }()
             view.addSubview(label)
         }
@@ -140,7 +164,8 @@ private final class Cell: NSCollectionViewItem {
         picture.contents = nil
     }
 
-    func style(current: Bool, mark: Mark?, stars: Int) {
+    func style(current: Bool, mark: Mark?, stars: Int, count: Int) {
+        counter.stringValue = count > 1 ? "❐ \(count)" : ""
         view.layer?.borderWidth = current ? 2 : 0
         picture.opacity = mark == .reject ? 0.35 : 1
         badge.stringValue = mark == .keep ? "✓" : mark == .reject ? "✕" : ""

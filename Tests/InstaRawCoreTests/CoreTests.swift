@@ -379,4 +379,63 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(again.failed.map(\.name), ["A.xmp"])
         XCTAssertEqual(try String(contentsOf: out.appendingPathComponent("A-1.xmp"), encoding: .utf8), "two")
     }
+
+    // MARK: Checks
+
+    /// 600 by 200: fine stripes, the same stripes out of focus, then white, gray and black.
+    private func chart() throws -> DecodedPhoto {
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 600, height: 200, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.displayP3)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue))
+        canvas.setFillColor(gray: 0.4, alpha: 1); canvas.fill(CGRect(x: 0, y: 0, width: 600, height: 200))
+        canvas.setFillColor(gray: 0.7, alpha: 1)
+        for x in stride(from: 0, to: 200, by: 8) { canvas.fill(CGRect(x: x, y: 0, width: 4, height: 200)) }
+        for x in 200..<400 { canvas.setFillColor(gray: 0.55 + 0.15 * sin(CGFloat(x) / 8), alpha: 1); canvas.fill(CGRect(x: x, y: 0, width: 1, height: 200)) }
+        canvas.setFillColor(gray: 1, alpha: 1); canvas.fill(CGRect(x: 400, y: 0, width: 60, height: 200))
+        canvas.setFillColor(gray: 0, alpha: 1); canvas.fill(CGRect(x: 540, y: 0, width: 60, height: 200))
+        let surface = try XCTUnwrap(Decoder.surface(try XCTUnwrap(canvas.makeImage()), orientation: 1))
+        return DecodedPhoto(contents: surface, fullSize: CGSize(width: 600, height: 200))
+    }
+
+    /// Blue, green, red and alpha.
+    private func color(_ surface: IOSurface, _ x: Int, _ y: Int) -> [Int] {
+        surface.lock(options: .readOnly, seed: nil); defer { surface.unlock(options: .readOnly, seed: nil) }
+        return (0..<4).map { Int(surface.baseAddress.load(fromByteOffset: y * surface.bytesPerRow + x * 4 + $0, as: UInt8.self)) }
+    }
+
+    func testFocusCheckMarksOnlySharpParts() throws {
+        let layer = try XCTUnwrap(Check.focus.layer(for: try chart(), maxPixels: 1000))
+        XCTAssertGreaterThan(color(layer, 100, 100)[3], 200)
+        for x in [220, 300, 380, 430, 500, 570] { XCTAssertEqual(color(layer, x, 100)[3], 0, "\(x)") }
+        XCTAssertEqual(try XCTUnwrap(Check.focus.layer(for: try chart(), maxPixels: 300)).width, 300)
+    }
+
+    func testExposureCheckMarksWhiteAndBlack() throws {
+        let layer = try XCTUnwrap(Check.exposure.layer(for: try chart(), maxPixels: 1000))
+        let white = color(layer, 430, 100), gray = color(layer, 500, 100), black = color(layer, 570, 100)
+        XCTAssertEqual(white[3], 255); XCTAssertGreaterThan(white[2], white[0] + 100)
+        XCTAssertEqual(gray[3], 0); XCTAssertEqual(color(layer, 100, 100)[3], 0)
+        XCTAssertEqual(black[3], 255); XCTAssertGreaterThan(black[0], black[2] + 100)
+    }
+
+    // MARK: Bursts
+
+    func testBurstsAreShotsWithinASecond() {
+        func photo(_ path: String) -> Photo { Photo(url: URL(fileURLWithPath: "/card/\(path)"), key: path) }
+        let times: [(String, TimeInterval?)] = [("a/1.ARW", 10), ("a/2.ARW", 10.4), ("a/3.ARW", 11.4), ("a/4.ARW", 13), ("a/5.ARW", 20), ("a/5.JPG", 20), ("a/6.ARW", nil), ("a/7.ARW", 30), ("b/8.ARW", 30), ("b/9.ARW", 31)]
+        let photos = times.map { photo($0.0) }, known = Dictionary(uniqueKeysWithValues: times.compactMap { pair in pair.1.map { (pair.0, $0) } })
+        // 5 is one shot in two files, 6 has no time, and 7 and 8 are in different folders.
+        XCTAssertEqual(Bursts.stacks(photos, times: known), [0..<3, 3..<4, 4..<5, 5..<6, 6..<7, 7..<8, 8..<10])
+        XCTAssertEqual(Bursts.stacks([], times: [:]), [])
+    }
+
+    func testTimeComesFromTheCamera() throws {
+        let file = root.appendingPathComponent("a.jpg")
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let target = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, "public.jpeg" as CFString, 1, nil))
+        let exif: [CFString: Any] = [kCGImagePropertyExifDateTimeOriginal: "2026:10:24 19:08:11", kCGImagePropertyExifSubsecTimeOriginal: "25"]
+        CGImageDestinationAddImage(target, try XCTUnwrap(canvas.makeImage()), [kCGImagePropertyExifDictionary: exif] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(target))
+        let time = try XCTUnwrap(Bursts.time(of: try XCTUnwrap(Library.photo(at: file))))
+        XCTAssertEqual(time.truncatingRemainder(dividingBy: 60), 11.25, accuracy: 0.001)
+        XCTAssertNil(Bursts.time(of: try XCTUnwrap(Library.photo(at: try write("b.ARW", "x")))))
+    }
 }
