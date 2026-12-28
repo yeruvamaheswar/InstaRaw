@@ -78,17 +78,25 @@ final class FoldersPanel: NSScrollView, NSOutlineViewDataSource, NSOutlineViewDe
         recent.children = recentPaths.map { Node(($0 as NSString).lastPathComponent, url: URL(fileURLWithPath: $0, isDirectory: true), icon: "clock") }
     }
 
+    /// Off the main thread, because a slow disk must not hold up the window.
     private func listDisks() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = Self.findDisks()
+            DispatchQueue.main.async { self.disks.children = found; self.reload() }
+        }
+    }
+
+    private static func findDisks() -> [Node] {
         let keys: [URLResourceKey] = [.volumeIsRemovableKey, .volumeIsEjectableKey, .volumeIsRootFileSystemKey, .volumeLocalizedNameKey]
         let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: .skipHiddenVolumes) ?? []
-        disks.children = volumes.compactMap { url in
+        return volumes.compactMap { url in
             guard let values = try? url.resourceValues(forKeys: Set(keys)), values.volumeIsRootFileSystem != true,
                   values.volumeIsRemovable == true || values.volumeIsEjectable == true else { return nil }
             return Node(values.volumeLocalizedName ?? url.lastPathComponent, url: url, icon: "sdcard", canUnfold: true)
         }
     }
 
-    @objc private func disksChanged() { listDisks(); reload() }
+    @objc private func disksChanged() { listDisks() }
 
     private func reload() {
         list.reloadData()

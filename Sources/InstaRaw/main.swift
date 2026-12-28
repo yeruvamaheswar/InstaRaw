@@ -157,6 +157,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
+    /// The open folder was clicked again. The photo stays on screen, unless other files now have the same names, as on another card.
+    private func reread(_ folder: URL) {
+        scan(folder, recursive: true) { result in
+            switch result {
+            case .success(let found):
+                let keys = Dictionary(self.photos.map { ($0.url, $0.key) }) { first, _ in first }
+                let replaced = found.contains { photo in keys[photo.url].map { $0 != photo.key } ?? false }
+                if found.isEmpty || replaced { self.show(found, title: folder.lastPathComponent) }
+                else if found != self.photos { self.change(found, current: self.current) }
+            case .failure(let error): self.alert("\(folder.lastPathComponent) cannot be opened.", error)
+            }
+        }
+    }
+
     /// Shows the photo at once, then lists the photos beside it.
     private func open(_ photo: Photo) {
         let folder = photo.url.deletingLastPathComponent()
@@ -777,6 +791,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         readStars()
         regroup()
         index = current.flatMap { photo in next.firstIndex { $0.url == photo.url } } ?? 0
+        side = min(side, max(1, next.count))
         slide()
         DispatchQueue.main.async { self.strip.update(self.photos, stacks: self.stacks, current: self.index) }
         guard !next.isEmpty else {
@@ -842,8 +857,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         strip.onSelect = { [weak self] in self?.go(to: $0, askedAt: ProcessInfo.processInfo.systemUptime) }
         folders.onOpen = { [weak self] url in
-            guard let self, self.keySheet == nil, self.photos.isEmpty || !self.withSubfolders || self.folders.opened.map({ same($0, url) }) != true else { return }
-            self.open([url])
+            guard let self, self.keySheet == nil else { return }
+            self.openCount += 1
+            if !self.photos.isEmpty, self.withSubfolders, let opened = self.folders.opened, same(opened, url) { self.reread(url) } else { self.open(folder: url, recursive: true) }
         }
         tools.onCommand = { [weak self] in self?.run($0, byKey: false) }
         tools.onRate = { [weak self] in

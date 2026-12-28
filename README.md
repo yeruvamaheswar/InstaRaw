@@ -21,7 +21,7 @@ Needs macOS 14 or later. You can also [build it yourself](#build).
 
 ## Learn it as you go
 
-You do not have to know any key. Every action is a button on the right, with its key printed on it.
+You do not have to know any key. The actions for a photo are buttons on the right, each with its key printed on it.
 
 - **Folders on the left:** cards and disks, recent folders, and the folders on this Mac. Click one to see its photos.
 - **Tools on the right:** keep, stars, zoom, compare and the rest, with counts for the shoot and the camera settings of the photo.

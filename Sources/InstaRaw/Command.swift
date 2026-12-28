@@ -74,7 +74,7 @@ enum Command: String, CaseIterable {
         return [
             [("Move", [("← →", "Previous, Next"), ("↑ ↓", "The Same, Also Inside a Burst"), ("Home End", "First, Last")]),
              ("Decide", rows(.keep, .reject, .clear) + [("1 – 5", "Stars, RAW Files Only"), ("0", "No Stars")] + rows(.trash, .undo))],
-            [("Look Closer", [("Pinch", "Zoom In and Out"), ("Drag", "Move Around, or Scroll")] + rows(.zoom, .focus, .exposure)),
+            [("Look Closer", [("Pinch", "Zoom In and Out"), ("Drag", "Move Around, or Scroll")] + [("Space, Z", Command.zoom.title)] + rows(.focus, .exposure)),
              ("Similar Shots", rows(.compare, .alone, .bursts))],
             [("Whole Shoot", rows(.open, .copyKeepers, .trashRejects)),
              ("Window", rows(.folders, .tools, .sides, .keys) + [("⌃⌘F", "Full Screen")])],
