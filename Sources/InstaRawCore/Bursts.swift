@@ -15,8 +15,12 @@ public enum Bursts {
     public static func time(of photo: Photo) -> TimeInterval? {
         guard let source = CGImageSourceCreateWithURL(photo.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               let info = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), nil) as? [CFString: Any],
-              let exif = info[kCGImagePropertyExifDictionary] as? [CFString: Any],
-              let text = exif[kCGImagePropertyExifDateTimeOriginal] as? String, let date = format.date(from: text) else { return nil }
+              let exif = info[kCGImagePropertyExifDictionary] as? [CFString: Any] else { return nil }
+        return time(in: exif)
+    }
+
+    static func time(in exif: [CFString: Any]) -> TimeInterval? {
+        guard let text = exif[kCGImagePropertyExifDateTimeOriginal] as? String, let date = format.date(from: text) else { return nil }
         let part = (exif[kCGImagePropertyExifSubsecTimeOriginal] as? String).flatMap { Double("0." + $0.trimmingCharacters(in: .whitespaces)) } ?? 0
         return date.timeIntervalSince1970 + part
     }

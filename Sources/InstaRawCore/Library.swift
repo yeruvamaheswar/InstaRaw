@@ -39,6 +39,16 @@ public enum Library {
         return sorted(photos)
     }
 
+    /// The folders directly inside a folder, without hidden ones and apps.
+    public static func folders(in folder: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey], options: .skipsHiddenFiles)
+            .filter { url in
+                let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+                return values?.isDirectory == true && values?.isPackage != true
+            }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
     /// True when opening `folder` would list this photo.
     public static func contains(_ url: URL, in folder: URL, recursive: Bool) -> Bool {
         let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().path, root = folder.resolvingSymlinksInPath().path

@@ -469,4 +469,18 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(time.truncatingRemainder(dividingBy: 60), 11.25, accuracy: 0.001)
         XCTAssertNil(Bursts.time(of: try XCTUnwrap(Library.photo(at: try write("b.ARW", "x")))))
     }
+
+    // MARK: Sidebars
+
+    func testFoldersListsOnlyFolders() throws {
+        for path in ["a10/x.txt", "a9/x.txt", ".hidden/x.txt", "Some.app/x.txt", "file.jpg"] { try write("top/\(path)", "x") }
+        XCTAssertEqual(try Library.folders(in: root.appendingPathComponent("top")).map(\.lastPathComponent), ["a9", "a10"])
+        XCTAssertThrowsError(try Library.folders(in: root.appendingPathComponent("missing")))
+    }
+
+    func testDetailsAreShortAndNeverFail() throws {
+        XCTAssertEqual([1.0 / 250, 1.0 / 3, 0.5, 2, 30, 1e-300].map(Details.shutter), ["1/250 s", "0.3 s", "0.5 s", "2 s", "30 s", "1/1000000 s"])
+        XCTAssertEqual(Details.lines(for: try XCTUnwrap(Library.photo(at: try write("b.ARW", "x")))), [])
+        XCTAssertEqual(Details.lines(for: Photo(url: root.appendingPathComponent("gone.jpg"), key: "")), [])
+    }
 }

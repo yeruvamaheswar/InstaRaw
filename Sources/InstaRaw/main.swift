@@ -9,6 +9,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var window: NSWindow!
     private let area = PaneArea()
     private let strip = Strip()
+    private let folders = FoldersPanel(), tools = ToolsPanel()
+    private var foldersWidth: NSLayoutConstraint!, toolsWidth: NSLayoutConstraint!
+    private var showsFolders = !UserDefaults.standard.bool(forKey: "hideFolders"), showsTools = !UserDefaults.standard.bool(forKey: "hideTools")
+    private var keySheet: KeySheet?
+    private var tour: Tour?
+    private var tally = (kept: 0, rejected: 0, starred: 0)
+    private var details: (photo: Photo, lines: [String])?
     private let nameLabel = NSTextField(labelWithString: "")
     private let stateLabel = NSTextField(labelWithString: "")
     private let message = NSTextField(wrappingLabelWithString: "")
@@ -74,6 +81,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The app stays ready after its window closes, so the next photo opens at once. It keeps no pictures in memory.
     func windowWillClose(_ notification: Notification) {
         openCount += 1
+        tour?.end()
+        closeKeys()
+        folders.opened = nil
         belongs = { _ in false }
         clear()
         window.title = "InstaRaw"
@@ -103,7 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: Open
 
-    @objc private func openFolder() {
+    private func openFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
@@ -121,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let picked = urls.filter(Library.isPhoto).compactMap(Library.photo)
         if picked.count > 1 {
             let paths = Set(picked.map { $0.url.resolvingSymlinksInPath().path })
+            folders.opened = nil
             belongs = { paths.contains($0.resolvingSymlinksInPath().path) }
             withSubfolders = false
             show(Library.sorted(picked), title: "\(picked.count) photos")
@@ -137,6 +148,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             case .success(let found):
                 self.nowIn(folder, recursive: recursive)
                 self.show(found, title: folder.lastPathComponent)
+                if recursive { self.folders.remember(folder) }
+                if !found.isEmpty && !UserDefaults.standard.bool(forKey: "tourSeen") { self.startTour() }
             case .failure(let error):
                 if self.photos.isEmpty { self.say(Self.welcome) }
                 self.alert("\(folder.lastPathComponent) cannot be opened.", error)
@@ -167,6 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func nowIn(_ folder: URL, recursive: Bool) {
         belongs = { Library.contains($0, in: folder, recursive: recursive) }
         withSubfolders = recursive
+        folders.opened = folder
     }
 
     /// The answer is dropped when something else was opened in the meantime, and read again after a delete or undo.
@@ -199,6 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         area.panes.forEach { $0.show(nil) }
         nameLabel.stringValue = ""
         stateLabel.stringValue = ""
+        recount()
     }
 
     private func show(_ found: [Photo], title: String) {
@@ -207,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard !found.isEmpty else { return say("No photos in \(title).") }
         say(nil)
         photos = found
+        recount()
         let loader = Loader(photos: found)
         loader.onLoad = { [weak self] url in if let self, self.visible.contains(where: { self.photos[$0].url == url }) { self.display() } }
         self.loader = loader
@@ -303,6 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard self.loader === loader, self.current?.url == url else { return }
             loader.focus(self.index, step: self.step, full: self.nearest)
             self.strip.select(self.index)
+            self.readDetails()
         }
         // Leave the last photo up for a moment instead of flashing black, but never long enough to mark the wrong one.
         if visible.contains(where: { loader.best($0) == nil }) {
@@ -379,6 +396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func updateState() {
+        updateTools()
         guard let loader, photos.indices.contains(index) else { return }
         var parts: [String] = []
         if let copying { parts.append(copying) }
@@ -405,6 +423,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func key(_ event: NSEvent) -> Bool {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        if keySheet != nil {
+            if ["?", "/", "\u{1b}"].contains(event.charactersIgnoringModifiers), !event.isARepeat { closeKeys() }
+            return true
+        }
         switch event.specialKey {
         case .rightArrow?: move(1, askedAt: event.timestamp); return true
         case .leftArrow?: move(-1, askedAt: event.timestamp); return true
@@ -414,25 +436,182 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .end?: go(to: photos.count - 1, askedAt: event.timestamp); return true
         default: break
         }
-        if event.specialKey == .delete || event.specialKey == .deleteForward {
-            // A held key deletes one photo, not a row of them.
-            if !event.isARepeat { trashCurrent() }
+        if event.specialKey == .deleteForward {
+            if !event.isARepeat { run(.trash, byKey: true) }
             return true
         }
-        switch event.charactersIgnoringModifiers?.lowercased() {
-        case " ", "z": if !event.isARepeat { photoView.toggleZoom() }
-        case "p": mark(.keep)
-        case "x": mark(.reject)
-        case "u": mark(nil)
-        case "b": if !event.isARepeat, !photos.isEmpty { toggleBursts() }
-        case "f": if !event.isARepeat { toggle(.focus) }
-        case "e": if !event.isARepeat { toggle(.exposure) }
-        case "c": if !event.isARepeat { compare(side + 1) }
-        case "\u{1b}" where side > 1: compare(1)
-        case let digit? where ("0"..."5").contains(digit): rate(Int(digit)!)
+        guard let text = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        if text == "\r", let tour { tour.next(); return true }
+        if text == "\u{1b}", let tour { tour.end(); return true }
+        if text.count == 1, let count = Int(text), (0...5).contains(count) {
+            if !event.isARepeat { used("stars"); rate(count) }
+            return true
+        }
+        guard let command = Command.typed(text), can(command) || command != .alone else { return false }
+        // A held key deletes one photo, not a row of them.
+        if !event.isARepeat { run(command, byKey: true) }
+        return true
+    }
+
+    // MARK: Commands
+
+    @objc private func menuCommand(_ item: NSMenuItem) {
+        guard let command = (item.representedObject as? String).flatMap(Command.init) else { return }
+        run(command, byKey: NSApp.currentEvent?.type == .keyDown)
+    }
+
+    private func run(_ command: Command, byKey: Bool) {
+        guard can(command) else { return NSSound.beep() }
+        switch command {
+        case .open: openFolder()
+        case .copyKeepers: copyKeepers()
+        case .trashRejects: trashRejects()
+        case .undo: undoTrash()
+        case .keep: mark(.keep)
+        case .reject: mark(.reject)
+        case .clear: mark(nil)
+        case .trash: trashCurrent()
+        case .zoom: photoView.toggleZoom()
+        case .compare: compare(side + 1)
+        case .alone: compare(1)
+        case .focus: toggle(.focus)
+        case .exposure: toggle(.exposure)
+        case .bursts: toggleBursts()
+        case .folders: showSides(folders: !showsFolders, tools: showsTools)
+        case .tools: showSides(folders: showsFolders, tools: !showsTools)
+        case .sides: showSides(folders: !(showsFolders || showsTools), tools: !(showsFolders || showsTools))
+        case .keys: if keySheet == nil { openKeys() } else { closeKeys() }
+        case .tour: startTour()
+        }
+        if byKey { used(command.rawValue) } else { hint(command.rawValue, command.key) }
+    }
+
+    private func can(_ command: Command) -> Bool {
+        // The sheet covers the photo, and nothing happens to a photo that cannot be seen.
+        if keySheet != nil { return command == .keys }
+        switch command {
+        case .open, .folders, .tools, .sides, .keys: return true
+        case .copyKeepers: return copying == nil && trashing == 0 && tally.kept > 0
+        case .trashRejects: return copying == nil && tally.rejected > 0
+        case .trash: return copying == nil && !photos.isEmpty
+        case .undo: return copying == nil && trashing == 0 && !trashed.isEmpty
+        case .compare: return photos.count > 1
+        case .alone: return side > 1
+        case .keep, .reject, .clear, .zoom, .focus, .exposure, .bursts, .tour: return !photos.isEmpty
+        }
+    }
+
+    private func isOn(_ command: Command) -> Bool {
+        switch command {
+        case .keep: return current.map { marks?[$0] == .keep } ?? false
+        case .reject: return current.map { marks?[$0] == .reject } ?? false
+        case .compare: return side > 1
+        case .focus: return check == .focus
+        case .exposure: return check == .exposure
+        case .bursts: return grouped
+        case .folders: return showsFolders
+        case .tools: return showsTools
         default: return false
         }
-        return true
+    }
+
+    private func updateTools() {
+        guard showsTools else { return }
+        let photo = current
+        tools.state = ToolsPanel.State(
+            enabled: Set(Command.allCases.filter(can)), on: Set(Command.allCases.filter(isOn)),
+            stars: photo.flatMap { stars[$0] } ?? 0, canRate: keySheet == nil && photo.map(Sidecar.canRate) ?? false,
+            kept: tally.kept, rejected: tally.rejected, starred: tally.starred, total: photos.count,
+            details: details.flatMap { $0.photo == photo ? $0.lines : nil } ?? [])
+    }
+
+    private func recount() {
+        tally = (0, 0, 0)
+        for photo in photos {
+            switch marks?[photo] {
+            case .keep: tally.kept += 1
+            case .reject: tally.rejected += 1
+            case nil: break
+            }
+            if stars[photo] ?? 0 > 0 { tally.starred += 1 }
+        }
+        updateTools()
+    }
+
+    /// Reads what the camera wrote, once the user stays on a photo.
+    private func readDetails() {
+        guard showsTools, let photo = current, details?.photo != photo else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            guard self.current == photo else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let lines = Details.lines(for: photo)
+                DispatchQueue.main.async { if self.current == photo { self.details = (photo, lines); self.updateTools() } }
+            }
+        }
+    }
+
+    // MARK: Sides and help
+
+    private func showSides(folders showFolders: Bool, tools showTools: Bool) {
+        tour?.end()
+        showsFolders = showFolders
+        showsTools = showTools
+        UserDefaults.standard.set(!showFolders, forKey: "hideFolders")
+        UserDefaults.standard.set(!showTools, forKey: "hideTools")
+        placeSides()
+        window.contentView?.layoutSubtreeIfNeeded()
+        readDetails()
+        updateState()
+    }
+
+    private func placeSides() {
+        folders.isHidden = !showsFolders
+        tools.isHidden = !showsTools
+        foldersWidth.constant = showsFolders ? FoldersPanel.width : 0
+        toolsWidth.constant = showsTools ? ToolsPanel.width : 0
+    }
+
+    private func openKeys() {
+        guard let content = window.contentView else { return }
+        tour?.end()
+        let sheet = KeySheet(frame: content.bounds)
+        sheet.autoresizingMask = [.width, .height]
+        sheet.onClose = { [weak self] in self?.closeKeys() }
+        content.addSubview(sheet)
+        keySheet = sheet
+        updateTools()
+    }
+
+    private func closeKeys() {
+        keySheet?.removeFromSuperview()
+        keySheet = nil
+        updateTools()
+    }
+
+    private func startTour() {
+        tour?.end()
+        showSides(folders: true, tools: true)
+        UserDefaults.standard.set(true, forKey: "tourSeen")
+        tour = Tour([
+            .init(view: folders, edge: .maxX, title: "Pick a shoot", text: "Your cards, recent folders and the folders on this Mac. Click one to see its photos. L hides this side."),
+            .init(view: area, edge: .maxY, title: "Look closer", text: "← → go through the photos. Pinch to zoom, or press Space for 100%."),
+            .init(view: tools.decide, edge: .minX, title: "Decide", text: "Press P to keep, X to reject, or 1 to 5 for stars. The buttons do the same, and each one shows its key."),
+            .init(view: tools.look, edge: .minX, title: "Choose between similar shots", text: "C puts photos side by side. F paints what is sharp in green, so you see who is in focus."),
+            .init(view: tools.keysButton, edge: .minX, title: "Forgot a key?", text: "Press ? at any time for the whole list. R hides this side, and Tab hides both."),
+        ]) { [weak self] in self?.tour = nil }
+    }
+
+    /// How often each key was pressed. A button names its key until that key has been used three times.
+    private func used(_ name: String) {
+        var uses = UserDefaults.standard.dictionary(forKey: "keyUses") as? [String: Int] ?? [:]
+        guard uses[name] ?? 0 < 3 else { return }
+        uses[name, default: 0] += 1
+        UserDefaults.standard.set(uses, forKey: "keyUses")
+    }
+
+    private func hint(_ name: String, _ key: String) {
+        guard !key.isEmpty, (UserDefaults.standard.dictionary(forKey: "keyUses") as? [String: Int])?[name] ?? 0 < 3 else { return }
+        tell("Next time, press \(key)")
     }
 
     // MARK: Marks and copy
@@ -442,6 +621,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let marks, let photo = current, shown == photo.url else { return NSSound.beep() }
         do { try marks.set(mark, for: photo) } catch { alert("The mark was not saved.", error) }
         strip.refresh(index)
+        recount()
         updateState()
     }
 
@@ -450,6 +630,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard Sidecar.canRate(photo) else { return tell("Stars work on camera RAW files only") }
         do { try Sidecar.set(count, for: photo); stars[photo] = count } catch { alert("The stars were not saved.", error) }
         strip.refresh(index)
+        recount()
         updateState()
     }
 
@@ -463,6 +644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 guard loader === self.loader else { return }
                 self.stars.merge(found) { mine, _ in mine }
                 self.strip.refreshAll()
+                self.recount()
                 self.updateState()
             }
         }
@@ -470,7 +652,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private var keepers: [Photo] { photos.filter { marks?[$0] == .keep } }
 
-    @objc private func copyKeepers() {
+    private func copyKeepers() {
         let chosen = keepers
         guard !chosen.isEmpty, copying == nil, trashing == 0 else { return }
         let panel = NSOpenPanel()
@@ -514,13 +696,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private var rejects: [Photo] { photos.filter { marks?[$0] == .reject } }
 
-    @objc private func trashCurrent() {
+    private func trashCurrent() {
         // Never delete a photo the user cannot see yet.
         guard let photo = current, shown == photo.url else { return NSSound.beep() }
         trash([photo])
     }
 
-    @objc private func trashRejects() {
+    private func trashRejects() {
         let chosen = rejects
         guard !chosen.isEmpty, copying == nil else { return }
         let question = NSAlert()
@@ -557,7 +739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    @objc private func undoTrash() {
+    private func undoTrash() {
         guard copying == nil, trashing == 0, let last = trashed.popLast() else { return NSSound.beep() }
         trashing += 1
         fileChanges += 1
@@ -590,6 +772,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Changes the list and shows `current`. Photos that stay keep what is already decoded.
     private func change(_ next: [Photo], current: Photo?) {
         photos = next
+        recount()
         loader?.photos = next
         readStars()
         regroup()
@@ -635,7 +818,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.title = "InstaRaw"
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = NSColor(white: 0.08, alpha: 1)
-        window.contentMinSize = NSSize(width: 600, height: 400)
+        window.contentMinSize = NSSize(width: 820, height: 480)
         window.collectionBehavior = .fullScreenPrimary
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -658,20 +841,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
         }
         strip.onSelect = { [weak self] in self?.go(to: $0, askedAt: ProcessInfo.processInfo.systemUptime) }
+        folders.onOpen = { [weak self] url in
+            guard let self, self.keySheet == nil, self.photos.isEmpty || !self.withSubfolders || self.folders.opened.map({ same($0, url) }) != true else { return }
+            self.open([url])
+        }
+        tools.onCommand = { [weak self] in self?.run($0, byKey: false) }
+        tools.onRate = { [weak self] in
+            self?.rate($0)
+            self?.hint("stars", "\($0)")
+        }
         message.alignment = .center
         message.font = .systemFont(ofSize: 15)
         message.textColor = .secondaryLabelColor
         stateLabel.alignment = .right
         let content = window.contentView!
-        for view in [area, message, nameLabel, stateLabel, strip] as [NSView] {
+        for view in [folders, tools, area, message, nameLabel, stateLabel, strip] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        foldersWidth = folders.widthAnchor.constraint(equalToConstant: 0)
+        toolsWidth = tools.widthAnchor.constraint(equalToConstant: 0)
+        placeSides()
         NSLayoutConstraint.activate([
+            foldersWidth, toolsWidth,
+            folders.topAnchor.constraint(equalTo: content.topAnchor),
+            folders.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            folders.bottomAnchor.constraint(equalTo: area.bottomAnchor),
+            tools.topAnchor.constraint(equalTo: content.topAnchor),
+            tools.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            tools.bottomAnchor.constraint(equalTo: area.bottomAnchor),
             area.topAnchor.constraint(equalTo: content.topAnchor),
-            area.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            area.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            area.leadingAnchor.constraint(equalTo: folders.trailingAnchor),
+            area.trailingAnchor.constraint(equalTo: tools.leadingAnchor),
             area.bottomAnchor.constraint(equalTo: nameLabel.topAnchor, constant: -8),
             message.centerXAnchor.constraint(equalTo: area.centerXAnchor),
             message.centerYAnchor.constraint(equalTo: area.centerYAnchor),
@@ -731,34 +933,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if NSApp.modalWindow != nil { return false }
-        if item.action == #selector(menuBursts) { item.state = grouped ? .on : .off }
-        if item.action == #selector(menuFocus) { item.state = check == .focus ? .on : .off }
-        if item.action == #selector(menuExposure) { item.state = check == .exposure ? .on : .off }
+        if let command = (item.representedObject as? String).flatMap(Command.init) {
+            item.state = isOn(command) ? .on : .off
+            return can(command)
+        }
         switch item.action {
         case #selector(becomeDefault): return !changingDefault && !DefaultApp.offered(for: photos.map(\.url)).isEmpty
         case #selector(stopBeingDefault): return !changingDefault && !DefaultApp.taken.isEmpty
-        case #selector(copyKeepers): return copying == nil && trashing == 0 && !keepers.isEmpty
-        case #selector(trashRejects): return copying == nil && !rejects.isEmpty
-        case #selector(trashCurrent): return copying == nil && !photos.isEmpty
-        case #selector(undoTrash): return copying == nil && trashing == 0 && !trashed.isEmpty
-        case #selector(menuKeep), #selector(menuReject), #selector(menuClear), #selector(menuZoom), #selector(menuFocus), #selector(menuExposure), #selector(menuBursts): return !photos.isEmpty
-        case #selector(menuCompare): return photos.count > 1
-        case #selector(menuAlone): return side > 1
-        case #selector(menuRate): return current.map(Sidecar.canRate) ?? false
+        case #selector(menuRate): return keySheet == nil && current.map(Sidecar.canRate) ?? false
         default: return true
         }
     }
 
-    @objc private func menuKeep() { mark(.keep) }
-    @objc private func menuReject() { mark(.reject) }
-    @objc private func menuClear() { mark(nil) }
-    @objc private func menuRate(_ item: NSMenuItem) { rate(item.tag) }
-    @objc private func menuBursts() { toggleBursts() }
-    @objc private func menuFocus() { toggle(.focus) }
-    @objc private func menuExposure() { toggle(.exposure) }
-    @objc private func menuCompare() { compare(side + 1) }
-    @objc private func menuAlone() { compare(1) }
-    @objc private func menuZoom() { photoView.toggleZoom() }
+    @objc private func menuRate(_ item: NSMenuItem) {
+        rate(item.tag)
+        hint("stars", "\(item.tag)")
+    }
 
     private func buildMenu() {
         let bar = NSMenu()
@@ -778,38 +968,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             NSMenuItem.separator(),
             NSMenuItem(title: "Quit InstaRaw", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
         ])
-        let delete = NSMenuItem(title: "Move Rejects to Trash…", action: #selector(trashRejects), keyEquivalent: "\u{8}")
+        /// `equivalent` is for ⌘ keys. Single keys are named in the title.
+        func item(_ command: Command, _ equivalent: String = "") -> NSMenuItem {
+            let title = equivalent.isEmpty && !command.key.isEmpty ? "\(command.title) (\(command.key))" : command.title
+            let item = NSMenuItem(title: title, action: #selector(menuCommand), keyEquivalent: equivalent)
+            item.representedObject = command.rawValue
+            return item
+        }
         menu("File", [
-            NSMenuItem(title: "Open…", action: #selector(openFolder), keyEquivalent: "o"),
-            NSMenuItem(title: "Copy Keepers…", action: #selector(copyKeepers), keyEquivalent: "e"),
-            delete,
+            item(.open, "o"), item(.copyKeepers, "e"), item(.trashRejects, "\u{8}"),
             NSMenuItem(title: "Close", action: #selector(NSWindow.performClose), keyEquivalent: "w"),
         ])
-        menu("Edit", [NSMenuItem(title: "Undo Move to Trash", action: #selector(undoTrash), keyEquivalent: "z")])
-        // Single keys are named in the titles and handled by the photo, so the menu bar does not flash on every press.
-        menu("Photo", [
-            NSMenuItem(title: "Keep (P)", action: #selector(menuKeep), keyEquivalent: ""),
-            NSMenuItem(title: "Reject (X)", action: #selector(menuReject), keyEquivalent: ""),
-            NSMenuItem(title: "Clear Mark (U)", action: #selector(menuClear), keyEquivalent: ""),
-            NSMenuItem(title: "Move to Trash (Delete)", action: #selector(trashCurrent), keyEquivalent: ""),
-            NSMenuItem.separator(),
-            NSMenuItem(title: "Zoom to 100% (Space)", action: #selector(menuZoom), keyEquivalent: ""),
-        ])
+        menu("Edit", [item(.undo, "z")])
+        // Single keys are handled by the photo, so the menu bar does not flash on every press.
+        menu("Photo", [item(.keep), item(.reject), item(.clear), item(.trash), .separator(), item(.zoom)])
         menu("Stars", (0...5).reversed().map { count in
             let item = NSMenuItem(title: count == 0 ? "No Stars (0)" : "\(String(repeating: "★", count: count)) (\(count))", action: #selector(menuRate), keyEquivalent: "")
             item.tag = count
             return item
         })
         menu("View", [
-            NSMenuItem(title: "Group Bursts (B)", action: #selector(menuBursts), keyEquivalent: ""),
-            NSMenuItem(title: "Compare Side by Side (C)", action: #selector(menuCompare), keyEquivalent: ""),
-            NSMenuItem(title: "Stop Comparing (Esc)", action: #selector(menuAlone), keyEquivalent: ""),
-            NSMenuItem.separator(),
-            NSMenuItem(title: "Show What Is Sharp (F)", action: #selector(menuFocus), keyEquivalent: ""),
-            NSMenuItem(title: "Show Blown Out and Black (E)", action: #selector(menuExposure), keyEquivalent: ""),
-            NSMenuItem.separator(),
-            full,
+            item(.folders), item(.tools), item(.sides), .separator(),
+            item(.bursts), item(.compare), item(.alone), .separator(),
+            item(.focus), item(.exposure), .separator(), full,
         ])
+        menu("Help", [item(.keys), item(.tour)])
+        NSApp.helpMenu = bar.items.last?.submenu
         NSApp.mainMenu = bar
     }
 }

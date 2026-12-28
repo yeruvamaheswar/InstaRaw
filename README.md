@@ -19,10 +19,23 @@ To open photos with a double-click in Finder, choose **InstaRaw > Open Photos wi
 
 Needs macOS 14 or later. You can also [build it yourself](#build).
 
+## Learn it as you go
+
+You do not have to know any key. Every action is a button on the right, with its key printed on it.
+
+- **Folders on the left:** cards and disks, recent folders, and the folders on this Mac. Click one to see its photos.
+- **Tools on the right:** keep, stars, zoom, compare and the rest, with counts for the shoot and the camera settings of the photo.
+- **L**, **R** and **Tab** hide the left side, the right side, or both, so the photo gets the whole window.
+- **?** shows every key on one sheet.
+- After you click a button, InstaRaw names the key for next time. It stops once you have used that key three times.
+- A short tour starts the first time you open a folder. **Help > Show the Tour** starts it again.
+
 ## Keys
 
 | Key | Action |
 |---|---|
+| ? | Show all keys |
+| Tab, L, R | Hide or show both sides, the folders, or the tools |
 | ⌘O, or drop a folder | Open a folder, camera card or photos |
 | ← → | Previous, next |
 | Home, End | First, last |
@@ -92,7 +105,7 @@ See what the app does and how long each photo took:
 log stream --predicate 'subsystem=="io.github.yeruvamaheswar.instaraw"'
 ```
 
-Marks are saved in `~/Library/Application Support/InstaRaw/marks.json`.
+Marks are saved in `~/Library/Application Support/InstaRaw/marks.json`. The list of recent folders stays in the app's settings on this Mac. Right-click a folder to remove it from the list.
 
 ## License
 
