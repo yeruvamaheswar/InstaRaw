@@ -83,6 +83,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// The app stays ready after its window closes, so the next photo opens at once. It keeps no pictures in memory.
     func windowWillClose(_ notification: Notification) {
+        closePhotos(Self.welcome)
+        // Wait for the last decodes to end before their memory is given back.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if self.photos.isEmpty { Decoder.freeMemory() } }
+    }
+
+    private func closePhotos(_ reason: String) {
         openCount += 1
         tour?.end()
         closeKeys()
@@ -90,9 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         belongs = { _ in false }
         clear()
         window.title = "InstaRaw"
-        say(Self.welcome)
-        // Wait for the last decodes to end before their memory is given back.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if self.photos.isEmpty { Decoder.freeMemory() } }
+        say(reason)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -573,14 +577,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: Sides and help
 
-    private func showBars(folders showFolders: Bool, strip showStrip: Bool, tools showTools: Bool) {
+    private func showBars(folders showFolders: Bool, strip showStrip: Bool, tools showTools: Bool, save: Bool = true) {
         tour?.end()
         showsFolders = showFolders
         showsTools = showTools
         showsStrip = showStrip
-        UserDefaults.standard.set(!showFolders, forKey: "hideFolders")
-        UserDefaults.standard.set(!showStrip, forKey: "hideStrip")
-        UserDefaults.standard.set(!showTools, forKey: "hideTools")
+        if save { for (name, isShown) in [("hideFolders", showFolders), ("hideStrip", showStrip), ("hideTools", showTools)] { UserDefaults.standard.set(!isShown, forKey: name) } }
         placeBars()
         window.contentView?.layoutSubtreeIfNeeded()
         readDetails()
@@ -649,7 +651,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func startTour() {
         tour?.end()
-        showBars(folders: true, strip: true, tools: true)
+        // The tips need all the bars. Those that were hidden are hidden again at the end.
+        let before = (folders: showsFolders, strip: showsStrip, tools: showsTools)
+        showBars(folders: true, strip: true, tools: true, save: false)
         UserDefaults.standard.set(true, forKey: "tourSeen")
         tour = Tour([
             .init(view: folders, edge: .maxX, title: "Pick a shoot", text: "Your cards, recent folders and the folders on this Mac. Click one to see its photos. L hides this side."),
@@ -657,7 +661,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             .init(view: tools.decide, edge: .minX, title: "Decide", text: "Press P to keep, X to reject, or 1 to 5 for stars. The buttons do the same, and each one shows its key."),
             .init(view: tools.look, edge: .minX, title: "Choose between similar shots", text: "C puts photos side by side. F paints what is sharp in green, so you see who is in focus."),
             .init(view: tools.keysButton, edge: .minX, title: "Forgot a key?", text: "Press ? at any time for the whole list. Tab hides all the bars, and the buttons at the top right hide them one by one."),
-        ]) { [weak self] in self?.tour = nil }
+        ]) { [weak self] in
+            self?.tour = nil
+            self?.showBars(folders: before.folders, strip: before.strip, tools: before.tools, save: false)
+        }
     }
 
     /// How often each key was pressed. A button names its key until that key has been used three times.
@@ -905,6 +912,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let self, self.keySheet == nil else { return }
             self.openCount += 1
             if !self.photos.isEmpty, self.withSubfolders, let opened = self.folders.opened, same(opened, url) { self.reread(url) } else { self.open(folder: url, recursive: true) }
+        }
+        // The next card can have files with the same names, and a delete must never reach those.
+        folders.onRemoved = { [weak self] disk in
+            guard let self, self.photos.contains(where: { $0.url.path.hasPrefix(disk.path + "/") }) else { return }
+            self.closePhotos("\(disk.lastPathComponent) was removed.")
         }
         tools.onCommand = { [weak self] in self?.run($0, byKey: false) }
         tools.onRate = { [weak self] in

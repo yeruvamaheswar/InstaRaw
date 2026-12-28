@@ -15,6 +15,7 @@ final class FoldersPanel: NSScrollView, NSOutlineViewDataSource, NSOutlineViewDe
 
     static let width: CGFloat = 210
     var onOpen: (URL) -> Void = { _ in }
+    var onRemoved: (URL) -> Void = { _ in }
     /// The folder whose photos are listed.
     var opened: URL? { didSet { if opened != oldValue { redraw() } } }
     private let list = QuietOutlineView()
@@ -98,9 +99,7 @@ final class FoldersPanel: NSScrollView, NSOutlineViewDataSource, NSOutlineViewDe
     }
 
     @objc private func disksChanged(_ change: Notification) {
-        // The next card can have the same name, so a click on it opens it from the start.
-        if change.name == NSWorkspace.didUnmountNotification, let gone = change.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL, let opened,
-           (opened.path + "/").hasPrefix(gone.path + "/") { self.opened = nil }
+        if change.name == NSWorkspace.didUnmountNotification, let disk = change.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL { onRemoved(disk) }
         listDisks()
     }
 
