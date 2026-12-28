@@ -2,7 +2,7 @@
 # Builds dist/InstaRaw.app and dist/InstaRaw.zip for Apple silicon and Intel Macs.
 set -eu
 cd "$(dirname "$0")"
-version=1.1.0
+version=1.2.0
 set -- -c release --arch arm64 --arch x86_64
 swift build "$@" --product InstaRaw
 app=dist/InstaRaw.app
@@ -23,7 +23,7 @@ cat > "$app/Contents/Info.plist" <<P
 <key>CFBundleIdentifier</key><string>io.github.yeruvamaheswar.instaraw</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSDesktopFolderUsageDescription</key><string>InstaRaw lists the photos beside the one you open.</string>
