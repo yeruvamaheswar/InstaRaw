@@ -18,6 +18,7 @@ final class FoldersPanel: NSScrollView, NSOutlineViewDataSource, NSOutlineViewDe
     /// The folder whose photos are listed.
     var opened: URL? { didSet { if opened != oldValue { redraw() } } }
     private let list = QuietOutlineView()
+    private let diskQueue = DispatchQueue(label: "disks", qos: .userInitiated)
     private let disks = Node("Cards and Disks", children: []), recent = Node("Recent", children: []), places = Node("Folders", children: [])
     private var sections: [Node] { [disks, recent, places].filter { $0.children?.isEmpty == false } }
     private var recentPaths = UserDefaults.standard.stringArray(forKey: "recentFolders") ?? []
@@ -52,7 +53,7 @@ final class FoldersPanel: NSScrollView, NSOutlineViewDataSource, NSOutlineViewDe
         listRecent()
         listDisks()
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(disksChanged), name: name, object: nil)
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(disksChanged(_:)), name: name, object: nil)
         }
         reload()
     }
@@ -78,9 +79,9 @@ final class FoldersPanel: NSScrollView, NSOutlineViewDataSource, NSOutlineViewDe
         recent.children = recentPaths.map { Node(($0 as NSString).lastPathComponent, url: URL(fileURLWithPath: $0, isDirectory: true), icon: "clock") }
     }
 
-    /// Off the main thread, because a slow disk must not hold up the window.
+    /// Off the main thread, because a slow disk must not hold up the window. One at a time, so the newest list is the last.
     private func listDisks() {
-        DispatchQueue.global(qos: .userInitiated).async {
+        diskQueue.async {
             let found = Self.findDisks()
             DispatchQueue.main.async { self.disks.children = found; self.reload() }
         }
@@ -96,7 +97,12 @@ final class FoldersPanel: NSScrollView, NSOutlineViewDataSource, NSOutlineViewDe
         }
     }
 
-    @objc private func disksChanged() { listDisks() }
+    @objc private func disksChanged(_ change: Notification) {
+        // The next card can have the same name, so a click on it opens it from the start.
+        if change.name == NSWorkspace.didUnmountNotification, let gone = change.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL, let opened,
+           (opened.path + "/").hasPrefix(gone.path + "/") { self.opened = nil }
+        listDisks()
+    }
 
     private func reload() {
         list.reloadData()
