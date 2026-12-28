@@ -25,7 +25,7 @@ You do not have to know any key. The actions for a photo are buttons on the righ
 
 - **Folders on the left:** cards and disks, recent folders, and the folders on this Mac. Click one to see its photos.
 - **Tools on the right:** keep, stars, zoom, compare and the rest, with counts for the shoot and the camera settings of the photo.
-- **L**, **R** and **Tab** hide the left side, the right side, or both, so the photo gets the whole window.
+- **Hide what you do not need:** three buttons at the top right of the window hide the folders, the thumbnails below, or the tools. The keys are **L**, **T** and **R**, and **Tab** hides or shows all three.
 - **?** shows every key on one sheet.
 - After you click a button, InstaRaw names the key for next time. It stops once you have used that key three times.
 - A short tour starts the first time you open a folder. **Help > Show the Tour** starts it again.
@@ -35,7 +35,7 @@ You do not have to know any key. The actions for a photo are buttons on the righ
 | Key | Action |
 |---|---|
 | ? | Show all keys |
-| Tab, L, R | Hide or show both sides, the folders, or the tools |
+| L, T, R, Tab | Hide or show the folders, the thumbnails, the tools, or all three |
 | ⌘O, or drop a folder | Open a folder, camera card or photos |
 | ← → | Previous, next |
 | Home, End | First, last |

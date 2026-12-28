@@ -3,6 +3,7 @@ import InstaRawCore
 
 /// The row of thumbnails. Only the visible ones are decoded.
 final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDelegate {
+    static let height: CGFloat = 74
     var onSelect: (Int) -> Void = { _ in }
     var markFor: (Photo) -> Mark? = { _ in nil }
     var starsFor: (Photo) -> Int = { _ in 0 }

@@ -11,7 +11,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let strip = Strip()
     private let folders = FoldersPanel(), tools = ToolsPanel()
     private var foldersWidth: NSLayoutConstraint!, toolsWidth: NSLayoutConstraint!
-    private var showsFolders = !UserDefaults.standard.bool(forKey: "hideFolders"), showsTools = !UserDefaults.standard.bool(forKey: "hideTools")
+    private var showsFolders = !UserDefaults.standard.bool(forKey: "hideFolders"), showsTools = !UserDefaults.standard.bool(forKey: "hideTools"), showsStrip = !UserDefaults.standard.bool(forKey: "hideStrip")
+    private var stripBottom: NSLayoutConstraint!
+    /// In the title bar, one for each bar.
+    private var barButtons: [(command: Command, button: NSButton)] = []
     private var keySheet: KeySheet?
     private var tour: Tour?
     private var tally = (kept: 0, rejected: 0, starred: 0)
@@ -491,9 +494,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .focus: toggle(.focus)
         case .exposure: toggle(.exposure)
         case .bursts: toggleBursts()
-        case .folders: showSides(folders: !showsFolders, tools: showsTools)
-        case .tools: showSides(folders: showsFolders, tools: !showsTools)
-        case .sides: showSides(folders: !(showsFolders || showsTools), tools: !(showsFolders || showsTools))
+        case .folders: showBars(folders: !showsFolders, strip: showsStrip, tools: showsTools)
+        case .strip: showBars(folders: showsFolders, strip: !showsStrip, tools: showsTools)
+        case .tools: showBars(folders: showsFolders, strip: showsStrip, tools: !showsTools)
+        case .bars:
+            let show = !(showsFolders || showsStrip || showsTools)
+            showBars(folders: show, strip: show, tools: show)
         case .keys: if keySheet == nil { openKeys() } else { closeKeys() }
         case .tour: startTour()
         }
@@ -504,7 +510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // The sheet covers the photo, and nothing happens to a photo that cannot be seen.
         if keySheet != nil { return command == .keys }
         switch command {
-        case .open, .folders, .tools, .sides, .keys: return true
+        case .open, .folders, .strip, .tools, .bars, .keys: return true
         case .copyKeepers: return copying == nil && trashing == 0 && tally.kept > 0
         case .trashRejects: return copying == nil && tally.rejected > 0
         case .trash: return copying == nil && !photos.isEmpty
@@ -524,6 +530,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .exposure: return check == .exposure
         case .bursts: return grouped
         case .folders: return showsFolders
+        case .strip: return showsStrip
         case .tools: return showsTools
         default: return false
         }
@@ -566,23 +573,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: Sides and help
 
-    private func showSides(folders showFolders: Bool, tools showTools: Bool) {
+    private func showBars(folders showFolders: Bool, strip showStrip: Bool, tools showTools: Bool) {
         tour?.end()
         showsFolders = showFolders
         showsTools = showTools
+        showsStrip = showStrip
         UserDefaults.standard.set(!showFolders, forKey: "hideFolders")
+        UserDefaults.standard.set(!showStrip, forKey: "hideStrip")
         UserDefaults.standard.set(!showTools, forKey: "hideTools")
-        placeSides()
+        placeBars()
         window.contentView?.layoutSubtreeIfNeeded()
         readDetails()
         updateState()
     }
 
-    private func placeSides() {
+    private func placeBars() {
         folders.isHidden = !showsFolders
         tools.isHidden = !showsTools
         foldersWidth.constant = showsFolders ? FoldersPanel.width : 0
         toolsWidth.constant = showsTools ? ToolsPanel.width : 0
+        // A hidden strip waits below the window at its full height, so it keeps its place in the list.
+        strip.isHidden = !showsStrip
+        stripBottom.constant = showsStrip ? -6 : Strip.height
+        updateBarButtons()
+    }
+
+    private func updateBarButtons() {
+        for (command, button) in barButtons {
+            button.isEnabled = can(command)
+            button.contentTintColor = isOn(command) ? .controlAccentColor : .secondaryLabelColor
+            button.toolTip = "\(isOn(command) ? "Hide" : "Show") \(command.title) (\(command.key))"
+            button.setAccessibilityLabel(button.toolTip)
+        }
+    }
+
+    @objc private func barButton(_ sender: NSButton) {
+        if let command = barButtons.first(where: { $0.button === sender })?.command { run(command, byKey: false) }
+    }
+
+    private func addBarButtons() {
+        barButtons = [(.folders, "sidebar.left"), (.strip, "rectangle.bottomthird.inset.filled"), (.tools, "sidebar.right")].map { command, icon in
+            let button = NSButton(image: NSImage(systemSymbolName: icon, accessibilityDescription: nil)!, target: self, action: #selector(barButton))
+            button.isBordered = false
+            button.refusesFirstResponder = true
+            return (command, button)
+        }
+        let row = NSStackView(views: barButtons.map(\.button))
+        row.spacing = 12
+        row.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 12)
+        row.setFrameSize(row.fittingSize)
+        let holder = NSTitlebarAccessoryViewController()
+        holder.view = row
+        holder.layoutAttribute = .trailing
+        window.addTitlebarAccessoryViewController(holder)
     }
 
     private func openKeys() {
@@ -594,24 +637,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         content.addSubview(sheet)
         keySheet = sheet
         updateTools()
+        updateBarButtons()
     }
 
     private func closeKeys() {
         keySheet?.removeFromSuperview()
         keySheet = nil
         updateTools()
+        updateBarButtons()
     }
 
     private func startTour() {
         tour?.end()
-        showSides(folders: true, tools: true)
+        showBars(folders: true, strip: true, tools: true)
         UserDefaults.standard.set(true, forKey: "tourSeen")
         tour = Tour([
             .init(view: folders, edge: .maxX, title: "Pick a shoot", text: "Your cards, recent folders and the folders on this Mac. Click one to see its photos. L hides this side."),
             .init(view: area, edge: .maxY, title: "Look closer", text: "← → go through the photos. Pinch to zoom, or press Space for 100%."),
             .init(view: tools.decide, edge: .minX, title: "Decide", text: "Press P to keep, X to reject, or 1 to 5 for stars. The buttons do the same, and each one shows its key."),
             .init(view: tools.look, edge: .minX, title: "Choose between similar shots", text: "C puts photos side by side. F paints what is sharp in green, so you see who is in focus."),
-            .init(view: tools.keysButton, edge: .minX, title: "Forgot a key?", text: "Press ? at any time for the whole list. R hides this side, and Tab hides both."),
+            .init(view: tools.keysButton, edge: .minX, title: "Forgot a key?", text: "Press ? at any time for the whole list. Tab hides all the bars, and the buttons at the top right hide them one by one."),
         ]) { [weak self] in self?.tour = nil }
     }
 
@@ -878,7 +923,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         foldersWidth = folders.widthAnchor.constraint(equalToConstant: 0)
         toolsWidth = tools.widthAnchor.constraint(equalToConstant: 0)
-        placeSides()
+        stripBottom = strip.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+        addBarButtons()
+        placeBars()
         NSLayoutConstraint.activate([
             foldersWidth, toolsWidth,
             folders.topAnchor.constraint(equalTo: content.topAnchor),
@@ -901,8 +948,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             stateLabel.leadingAnchor.constraint(greaterThanOrEqualTo: nameLabel.trailingAnchor, constant: 12),
             strip.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             strip.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            strip.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -6),
-            strip.heightAnchor.constraint(equalToConstant: 74),
+            stripBottom,
+            strip.heightAnchor.constraint(equalToConstant: Strip.height),
         ])
     }
 
@@ -1004,7 +1051,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return item
         })
         menu("View", [
-            item(.folders), item(.tools), item(.sides), .separator(),
+            item(.folders), item(.strip), item(.tools), item(.bars), .separator(),
             item(.bursts), item(.compare), item(.alone), .separator(),
             item(.focus), item(.exposure), .separator(), full,
         ])

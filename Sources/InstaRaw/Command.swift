@@ -5,7 +5,7 @@ enum Command: String, CaseIterable {
     case open, copyKeepers, trashRejects, undo
     case keep, reject, clear, trash
     case zoom, compare, alone, focus, exposure, bursts
-    case folders, tools, sides, keys, tour
+    case folders, strip, tools, bars, keys, tour
 
     var title: String {
         switch self {
@@ -25,7 +25,8 @@ enum Command: String, CaseIterable {
         case .bursts: return "Group Bursts"
         case .folders: return "Folders on the Left"
         case .tools: return "Tools on the Right"
-        case .sides: return "Hide or Show Both Sides"
+        case .strip: return "Thumbnails Below"
+        case .bars: return "Hide or Show All Three"
         case .keys: return "All Shortcuts"
         case .tour: return "Show the Tour"
         }
@@ -50,7 +51,8 @@ enum Command: String, CaseIterable {
         case .bursts: return "B"
         case .folders: return "L"
         case .tools: return "R"
-        case .sides: return "Tab"
+        case .strip: return "T"
+        case .bars: return "Tab"
         case .keys: return "?"
         case .tour: return ""
         }
@@ -61,7 +63,7 @@ enum Command: String, CaseIterable {
         switch text {
         case " ", "z": return .zoom
         case "\u{1b}": return .alone
-        case "\t": return .sides
+        case "\t": return .bars
         case "\u{7f}", "\u{8}": return .trash
         case "?", "/": return .keys
         default: return allCases.first { $0.key.count == 1 && $0.key.lowercased() == text }
@@ -77,7 +79,7 @@ enum Command: String, CaseIterable {
             [("Look Closer", [("Pinch", "Zoom In and Out"), ("Drag", "Move Around, or Scroll")] + [("Space, Z", Command.zoom.title)] + rows(.focus, .exposure)),
              ("Similar Shots", rows(.compare, .alone, .bursts))],
             [("Whole Shoot", rows(.open, .copyKeepers, .trashRejects)),
-             ("Window", rows(.folders, .tools, .sides, .keys) + [("⌃⌘F", "Full Screen")])],
+             ("Window", rows(.folders, .strip, .tools, .bars, .keys) + [("⌃⌘F", "Full Screen")])],
         ]
     }()
 }
